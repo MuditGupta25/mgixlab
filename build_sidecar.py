@@ -108,11 +108,19 @@ def find_native_ngspice_artifacts():
         Path("/usr/lib/x86_64-linux-gnu"),
         Path("/usr/lib/aarch64-linux-gnu"),
         Path("/usr/local/lib"),
+        Path("/usr/local/opt/ngspice/lib"),
         Path("/opt/homebrew/lib"),
+        Path("/opt/homebrew/opt/ngspice/lib"),
         Path("C:/Spice64/bin"),
         Path("C:/Program Files/ngspice/bin"),
         Path("C:/ProgramData/chocolatey/bin"),
     ]
+    choco_ng = Path("C:/ProgramData/chocolatey/lib/ngspice")
+    if choco_ng.exists():
+        for pat in ("ngspice*.exe", "ngspice*.dll"):
+            for match in choco_ng.rglob(pat):
+                if match.is_file():
+                    binaries.append((match, "."))
     if lib_hint:
         p = Path(lib_hint)
         if p.exists():
@@ -154,6 +162,9 @@ if base_dir not in sys.path:
 os.environ["PATH"] = base_dir + os.pathsep + os.environ.get("PATH", "")
 for env_key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
     os.environ[env_key] = base_dir + os.pathsep + os.environ.get(env_key, "")
+spinit_dir = os.path.join(base_dir, "share", "ngspice")
+if os.path.isdir(spinit_dir) and "SPICE_LIB_DIR" not in os.environ:
+    os.environ["SPICE_LIB_DIR"] = spinit_dir
 
 from {IMPORT_TARGET} import app
 import uvicorn

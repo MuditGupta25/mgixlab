@@ -64,6 +64,8 @@ jobs:
       - name: Install frontend dependencies & bundle desktop app
         working-directory: frontend
         shell: bash
+        env:
+          CI: true
         run: |
           npm ci || npm install
           if [ "${{ matrix.platform }}" = "linux" ]; then

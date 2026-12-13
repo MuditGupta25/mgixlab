@@ -5,7 +5,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::Manager;
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
@@ -55,7 +55,6 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .initialization_script(&init_js)
         .setup(move |app| {
             let sidecar_cmd = app
                 .shell()
@@ -96,6 +95,13 @@ pub fn run() {
                 }
                 thread::sleep(Duration::from_millis(150));
             }
+
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+                .title("MGIXLAB")
+                .inner_size(8e+02, 6e+02)
+                .initialization_script(&init_js)
+                .build()?;
+
             Ok(())
         })
         .build(tauri::generate_context!())
