@@ -1,0 +1,2359 @@
+import React, { useState, useMemo, useCallback, useRef, useEffect } from "react";
+
+/**
+ * Synchronized 830-point solderless breadboard geometry (900x299 board-local space).
+ * Uses standard horizontal MB-102 / Tinkercad row ordering (cols 1..63 left-to-right):
+ *   Top bank (outer -> center trench): J, I, H, G, F
+ *   Bottom bank (center trench -> outer): E, D, C, B, A
+ * Ensure breadboard.py uses the same TERMINAL_ROW_Y mapping for 1:1 coordinate parity.
+ */
+export const BOARD_WIDTH = 900;
+export const BOARD_HEIGHT = 299;
+
+const TERMINAL_START_X = 58.0;
+const TERMINAL_STEP_X = 12.645;
+const TERMINAL_ROW_Y = {
+  J: 84.0,
+  I: 98.0,
+  H: 112.0,
+  G: 126.0,
+  F: 140.0,
+  E: 166.0,
+  D: 180.0,
+  C: 194.0,
+  B: 208.0,
+  A: 222.0,
+};
+const TERMINAL_ROW_ORDER = ["J", "I", "H", "G", "F", "E", "D", "C", "B", "A"];
+
+const RAIL_Y = {
+  1: 30.0, // top + (red)
+  2: 44.0, // top - (blue)
+  3: 252.0, // bottom + (red)
+  4: 266.0, // bottom - (blue)
+};
+const RAIL_UPPER_START_X = 76.0;
+const RAIL_LOWER_START_X = 468.0;
+const RAIL_GROUP_STEP_X = 75.87;
+const RAIL_HOLE_STEP_X = 12.645;
+
+const TERMINAL_REGEX = /^(\d+)([A-J])$/i;
+const RAIL_REGEX = /^RAIL([1-4])_(\d+)$/i;
+
+const MODEL_ALIASES = {
+  "mcu.esp32_devkit": "mcu.esp32",
+  "mcu.nodemcu": "mcu.esp8266",
+  "mcu.stm32_bluepill": "mcu.stm32",
+  "breadboard.perfboard": "physical.perfboard",
+  "interface.uart": "communication.uart",
+  "ic.opamp": "semiconductor.opamp_ideal",
+};
+
+export function resolveModelId(modelId) {
+  if (!modelId) return "";
+  return MODEL_ALIASES[modelId] || modelId;
+}
+
+export function normalizeBreadboardHole(holeId) {
+  if (!holeId) return null;
+  const raw = String(holeId).trim().toUpperCase().replace(/\s+/g, "");
+  const term = TERMINAL_REGEX.exec(raw);
+  if (term) {
+    const row = parseInt(term[1], 10);
+    const col = term[2].toUpperCase();
+    if (row >= 1 && row <= 63) return `${row}${col}`;
+    return null;
+  }
+  const rail = RAIL_REGEX.exec(raw);
+  if (rail) {
+    const railNum = parseInt(rail[1], 10);
+    const pos = parseInt(rail[2], 10);
+    if (pos >= 1 && pos <= 50) return `rail${railNum}_${pos}`;
+    return null;
+  }
+  return null;
+}
+
+export function getBreadboardHoleGroup(holeId) {
+  const norm = normalizeBreadboardHole(holeId);
+  if (!norm) return null;
+  const term = TERMINAL_REGEX.exec(norm);
+  if (term) {
+    const row = parseInt(term[1], 10);
+    const col = term[2].toUpperCase();
+    const side = ["F", "G", "H", "I", "J"].includes(col) ? "top" : "bot";
+    return `term:${row}:${side}`;
+  }
+  const rail = RAIL_REGEX.exec(norm);
+  if (rail) {
+    const railNum = parseInt(rail[1], 10);
+    const pos = parseInt(rail[2], 10);
+    const half = pos <= 25 ? "L" : "R";
+    return `rail:${railNum}:${half}`;
+  }
+  return null;
+}
+
+export function getConnectedBreadboardHoles(holeId) {
+  const norm = normalizeBreadboardHole(holeId);
+  if (!norm) return [];
+  const term = TERMINAL_REGEX.exec(norm);
+  if (term) {
+    const row = parseInt(term[1], 10);
+    const col = term[2].toUpperCase();
+    const cols = ["F", "G", "H", "I", "J"].includes(col)
+      ? ["J", "I", "H", "G", "F"]
+      : ["E", "D", "C", "B", "A"];
+    return cols.map((c) => `${row}${c}`);
+  }
+  const rail = RAIL_REGEX.exec(norm);
+  if (rail) {
+    const railNum = parseInt(rail[1], 10);
+    const pos = parseInt(rail[2], 10);
+    const start = pos <= 25 ? 1 : 26;
+    const end = pos <= 25 ? 25 : 50;
+    const out = [];
+    for (let p = start; p <= end; p += 1) out.push(`rail${railNum}_${p}`);
+    return out;
+  }
+  return [];
+}
+
+export function getBreadboardHoleCoords(holeId, normalized1024 = false) {
+  const norm = normalizeBreadboardHole(holeId);
+  if (!norm) return null;
+
+  let x = 0;
+  let y = 0;
+
+  const term = TERMINAL_REGEX.exec(norm);
+  if (term) {
+    const row = parseInt(term[1], 10);
+    const col = term[2].toUpperCase();
+    x = TERMINAL_START_X + (row - 1) * TERMINAL_STEP_X;
+    y = TERMINAL_ROW_Y[col];
+  } else {
+    const rail = RAIL_REGEX.exec(norm);
+    if (!rail) return null;
+    const railNum = parseInt(rail[1], 10);
+    const pos = parseInt(rail[2], 10);
+    y = RAIL_Y[railNum];
+    if (pos <= 25) {
+      const idx = pos - 1;
+      const groupIdx = Math.floor(idx / 5);
+      const withinGroup = idx % 5;
+      x = RAIL_UPPER_START_X + groupIdx * RAIL_GROUP_STEP_X + withinGroup * RAIL_HOLE_STEP_X;
+    } else {
+      const idx = pos - 26;
+      const groupIdx = Math.floor(idx / 5);
+      const withinGroup = idx % 5;
+      x = RAIL_LOWER_START_X + groupIdx * RAIL_GROUP_STEP_X + withinGroup * RAIL_HOLE_STEP_X;
+    }
+  }
+
+  if (normalized1024) {
+    return {
+      x: Math.round((x / BOARD_WIDTH) * 1024 * 100) / 100,
+      y: Math.round((y / BOARD_HEIGHT) * 1024 * 100) / 100,
+    };
+  }
+  return {
+    x: Math.round(x * 100) / 100,
+    y: Math.round(y * 100) / 100,
+  };
+}
+
+export const ALL_830_HOLES = (() => {
+  const holes = [];
+  for (let row = 1; row <= 63; row += 1) {
+    for (const col of TERMINAL_ROW_ORDER) {
+      const id = `${row}${col}`;
+      const coords = getBreadboardHoleCoords(id);
+      holes.push({ id, ...coords, kind: "terminal", row, col });
+    }
+  }
+  for (let railNum = 1; railNum <= 4; railNum += 1) {
+    const polarity = railNum === 1 || railNum === 3 ? "+" : "-";
+    for (let pos = 1; pos <= 50; pos += 1) {
+      const id = `rail${railNum}_${pos}`;
+      const coords = getBreadboardHoleCoords(id);
+      holes.push({ id, ...coords, kind: "rail", railNum, pos, polarity });
+    }
+  }
+  return holes;
+})();
+
+const HOLE_LOOKUP = Object.fromEntries(ALL_830_HOLES.map((h) => [h.id, h]));
+
+export function nearestBreadboardHole(localX, localY, maxDistance = 14) {
+  let best = null;
+  let bestDistSq = maxDistance * maxDistance;
+  for (let i = 0; i < ALL_830_HOLES.length; i += 1) {
+    const h = ALL_830_HOLES[i];
+    const dx = h.x - localX;
+    const dy = h.y - localY;
+    const dSq = dx * dx + dy * dy;
+    if (dSq <= bestDistSq) {
+      bestDistSq = dSq;
+      best = h;
+    }
+  }
+  return best;
+}
+
+export function to1024Grid(x, y, width = BOARD_WIDTH, height = BOARD_HEIGHT) {
+  return {
+    x: Math.round((x / width) * 1024 * 100) / 100,
+    y: Math.round((y / height) * 1024 * 100) / 100,
+  };
+}
+
+export function from1024Grid(gx, gy, width = BOARD_WIDTH, height = BOARD_HEIGHT) {
+  return {
+    x: Math.round((gx / 1024) * width * 100) / 100,
+    y: Math.round((gy / 1024) * height * 100) / 100,
+  };
+}
+
+function rotatePoint(px, py, cx, cy, angleDeg) {
+  if (!angleDeg) return { x: px, y: py };
+  const rad = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = px - cx;
+  const dy = py - cy;
+  return {
+    x: cx + dx * cos - dy * sin,
+    y: cy + dx * sin + dy * cos,
+  };
+}
+
+function buildDualRowMcuSpec({
+  label,
+  subtitle,
+  color,
+  accent,
+  width,
+  height,
+  topPins,
+  bottomPins,
+  topY = 18,
+  bottomY = height - 18,
+  marginX = 24,
+}) {
+  const ports = {};
+  const layoutTop = topPins.map((p, idx) => {
+    const x =
+      topPins.length === 1
+        ? width / 2
+        : marginX + (idx * (width - marginX * 2)) / (topPins.length - 1);
+    const portObj = { x: Math.round(x * 10) / 10, y: topY, label: p.label || p.id.toUpperCase(), role: p.role || "io" };
+    ports[p.id] = portObj;
+    return { ...p, ...portObj };
+  });
+  const layoutBottom = bottomPins.map((p, idx) => {
+    const x =
+      bottomPins.length === 1
+        ? width / 2
+        : marginX + (idx * (width - marginX * 2)) / (bottomPins.length - 1);
+    const portObj = { x: Math.round(x * 10) / 10, y: bottomY, label: p.label || p.id.toUpperCase(), role: p.role || "io" };
+    ports[p.id] = portObj;
+    return { ...p, ...portObj };
+  });
+  return { label, subtitle, color, accent, width, height, ports, topPins: layoutTop, bottomPins: layoutBottom };
+}
+
+const MCU_SPECS = {
+  "mcu.arduino_uno": buildDualRowMcuSpec({
+    label: "ARDUINO UNO R3",
+    subtitle: "ATmega328P • 5V",
+    color: "#007a87",
+    accent: "#00979d",
+    width: 360,
+    height: 210,
+    topPins: [
+      { id: "scl", label: "SCL", role: "comm" },
+      { id: "sda", label: "SDA", role: "comm" },
+      { id: "aref", label: "AREF", role: "analog" },
+      { id: "gnd2", label: "GND", role: "gnd" },
+      { id: "d13", label: "13", role: "io" },
+      { id: "d12", label: "12", role: "io" },
+      { id: "d11", label: "~11", role: "pwm" },
+      { id: "d10", label: "~10", role: "pwm" },
+      { id: "d9", label: "~9", role: "pwm" },
+      { id: "d8", label: "8", role: "io" },
+      { id: "d7", label: "7", role: "io" },
+      { id: "d6", label: "~6", role: "pwm" },
+      { id: "d5", label: "~5", role: "pwm" },
+      { id: "d4", label: "4", role: "io" },
+      { id: "d3", label: "~3", role: "pwm" },
+      { id: "d2", label: "2", role: "io" },
+      { id: "d1", label: "TX1", role: "comm" },
+      { id: "d0", label: "RX0", role: "comm" },
+    ],
+    bottomPins: [
+      { id: "ioref", label: "IOREF", role: "pwr" },
+      { id: "reset", label: "RST", role: "ctrl" },
+      { id: "3v3", label: "3.3V", role: "pwr" },
+      { id: "5v", label: "5V", role: "pwr" },
+      { id: "gnd", label: "GND", role: "gnd" },
+      { id: "gnd1", label: "GND", role: "gnd" },
+      { id: "vin", label: "VIN", role: "pwr" },
+      { id: "a0", label: "A0", role: "analog" },
+      { id: "a1", label: "A1", role: "analog" },
+      { id: "a2", label: "A2", role: "analog" },
+      { id: "a3", label: "A3", role: "analog" },
+      { id: "a4", label: "A4", role: "analog" },
+      { id: "a5", label: "A5", role: "analog" },
+    ],
+  }),
+  "mcu.arduino_mega": buildDualRowMcuSpec({
+    label: "ARDUINO MEGA 2560",
+    subtitle: "ATmega2560 • 5V",
+    color: "#00697a",
+    accent: "#008fa1",
+    width: 520,
+    height: 220,
+    topPins: [
+      { id: "scl", label: "SCL", role: "comm" },
+      { id: "sda", label: "SDA", role: "comm" },
+      { id: "aref", label: "AREF", role: "analog" },
+      { id: "gnd2", label: "GND", role: "gnd" },
+      { id: "d13", label: "13", role: "pwm" },
+      { id: "d12", label: "12", role: "pwm" },
+      { id: "d11", label: "11", role: "pwm" },
+      { id: "d10", label: "10", role: "pwm" },
+      { id: "d9", label: "9", role: "pwm" },
+      { id: "d8", label: "8", role: "pwm" },
+      { id: "d7", label: "7", role: "pwm" },
+      { id: "d6", label: "6", role: "pwm" },
+      { id: "d5", label: "5", role: "pwm" },
+      { id: "d4", label: "4", role: "pwm" },
+      { id: "d3", label: "3", role: "pwm" },
+      { id: "d2", label: "2", role: "pwm" },
+      { id: "d1", label: "TX0", role: "comm" },
+      { id: "d0", label: "RX0", role: "comm" },
+      { id: "d14", label: "14", role: "comm" },
+      { id: "d15", label: "15", role: "comm" },
+      { id: "d16", label: "16", role: "comm" },
+      { id: "d17", label: "17", role: "comm" },
+      { id: "d18", label: "18", role: "comm" },
+      { id: "d19", label: "19", role: "comm" },
+      { id: "d20", label: "20", role: "comm" },
+      { id: "d21", label: "21", role: "comm" },
+    ],
+    bottomPins: [
+      { id: "ioref", label: "IOREF", role: "pwr" },
+      { id: "reset", label: "RST", role: "ctrl" },
+      { id: "3v3", label: "3.3V", role: "pwr" },
+      { id: "5v", label: "5V", role: "pwr" },
+      { id: "gnd", label: "GND", role: "gnd" },
+      { id: "gnd1", label: "GND", role: "gnd" },
+      { id: "vin", label: "VIN", role: "pwr" },
+      { id: "a0", label: "A0", role: "analog" },
+      { id: "a1", label: "A1", role: "analog" },
+      { id: "a2", label: "A2", role: "analog" },
+      { id: "a3", label: "A3", role: "analog" },
+      { id: "a4", label: "A4", role: "analog" },
+      { id: "a5", label: "A5", role: "analog" },
+      { id: "a6", label: "A6", role: "analog" },
+      { id: "a7", label: "A7", role: "analog" },
+      { id: "a8", label: "A8", role: "analog" },
+      { id: "a9", label: "A9", role: "analog" },
+      { id: "a10", label: "A10", role: "analog" },
+      { id: "a11", label: "A11", role: "analog" },
+      { id: "a12", label: "A12", role: "analog" },
+      { id: "a13", label: "A13", role: "analog" },
+      { id: "a14", label: "A14", role: "analog" },
+      { id: "a15", label: "A15", role: "analog" },
+    ],
+  }),
+  "mcu.arduino_nano": buildDualRowMcuSpec({
+    label: "ARDUINO NANO",
+    subtitle: "ATmega328P",
+    color: "#005a8d",
+    accent: "#0077b6",
+    width: 240,
+    height: 112,
+    marginX: 16,
+    topY: 14,
+    bottomY: 98,
+    topPins: [
+      { id: "d12", label: "D12", role: "io" },
+      { id: "d11", label: "D11", role: "pwm" },
+      { id: "d10", label: "D10", role: "pwm" },
+      { id: "d9", label: "D9", role: "pwm" },
+      { id: "d8", label: "D8", role: "io" },
+      { id: "d7", label: "D7", role: "io" },
+      { id: "d6", label: "D6", role: "pwm" },
+      { id: "d5", label: "D5", role: "pwm" },
+      { id: "d4", label: "D4", role: "io" },
+      { id: "d3", label: "D3", role: "pwm" },
+      { id: "d2", label: "D2", role: "io" },
+      { id: "gnd2", label: "GND", role: "gnd" },
+      { id: "rst2", label: "RST", role: "ctrl" },
+      { id: "d0", label: "RX0", role: "comm" },
+      { id: "d1", label: "TX1", role: "comm" },
+    ],
+    bottomPins: [
+      { id: "d13", label: "D13", role: "io" },
+      { id: "3v3", label: "3V3", role: "pwr" },
+      { id: "aref", label: "REF", role: "analog" },
+      { id: "a0", label: "A0", role: "analog" },
+      { id: "a1", label: "A1", role: "analog" },
+      { id: "a2", label: "A2", role: "analog" },
+      { id: "a3", label: "A3", role: "analog" },
+      { id: "a4", label: "A4", role: "analog" },
+      { id: "a5", label: "A5", role: "analog" },
+      { id: "a6", label: "A6", role: "analog" },
+      { id: "a7", label: "A7", role: "analog" },
+      { id: "5v", label: "5V", role: "pwr" },
+      { id: "reset", label: "RST", role: "ctrl" },
+      { id: "gnd", label: "GND", role: "gnd" },
+      { id: "vin", label: "VIN", role: "pwr" },
+    ],
+  }),
+  "mcu.esp32": buildDualRowMcuSpec({
+    label: "ESP32 DEVKIT V1",
+    subtitle: "WiFi/BLE • 3.3V • 30-Pin",
+    color: "#1e293b",
+    accent: "#334155",
+    width: 320,
+    height: 150,
+    marginX: 20,
+    topY: 16,
+    bottomY: 134,
+    topPins: [
+      { id: "3v3", label: "3V3", role: "pwr" },
+      { id: "en", label: "EN", role: "ctrl" },
+      { id: "a0", label: "VP", role: "analog" },
+      { id: "vn", label: "VN", role: "analog" },
+      { id: "gpio34", label: "34", role: "analog" },
+      { id: "gpio35", label: "35", role: "analog" },
+      { id: "gpio32", label: "32", role: "io" },
+      { id: "gpio33", label: "33", role: "io" },
+      { id: "gpio25", label: "25", role: "io" },
+      { id: "gpio26", label: "26", role: "io" },
+      { id: "gpio27", label: "27", role: "io" },
+      { id: "gpio14", label: "14", role: "io" },
+      { id: "gpio12", label: "12", role: "io" },
+      { id: "gnd", label: "GND", role: "gnd" },
+      { id: "gpio13", label: "13", role: "io" },
+    ],
+    bottomPins: [
+      { id: "vin", label: "VIN", role: "pwr" },
+      { id: "gnd2", label: "GND", role: "gnd" },
+      { id: "gpio23", label: "23", role: "io" },
+      { id: "gpio22", label: "22", role: "comm" },
+      { id: "tx0", label: "TX0", role: "comm" },
+      { id: "rx0", label: "RX0", role: "comm" },
+      { id: "gpio21", label: "21", role: "comm" },
+      { id: "gpio19", label: "19", role: "io" },
+      { id: "gpio18", label: "18", role: "io" },
+      { id: "gpio5", label: "5", role: "io" },
+      { id: "tx2", label: "TX2", role: "comm" },
+      { id: "rx2", label: "RX2", role: "comm" },
+      { id: "gpio4", label: "4", role: "io" },
+      { id: "gpio2", label: "2", role: "io" },
+      { id: "gpio15", label: "15", role: "io" },
+    ],
+  }),
+  "mcu.esp8266": buildDualRowMcuSpec({
+    label: "ESP8266 NODEMCU",
+    subtitle: "ESP-12E • 3.3V • 30-Pin",
+    color: "#1b263b",
+    accent: "#415a77",
+    width: 310,
+    height: 146,
+    marginX: 18,
+    topY: 16,
+    bottomY: 130,
+    topPins: [
+      { id: "a0", label: "A0", role: "analog" },
+      { id: "rsv1", label: "RSV", role: "ctrl" },
+      { id: "rsv2", label: "RSV", role: "ctrl" },
+      { id: "gpio10", label: "SD3", role: "io" },
+      { id: "gpio9", label: "SD2", role: "io" },
+      { id: "sd1", label: "SD1", role: "io" },
+      { id: "cmd", label: "CMD", role: "io" },
+      { id: "sd0", label: "SD0", role: "io" },
+      { id: "clk", label: "CLK", role: "comm" },
+      { id: "gnd", label: "GND", role: "gnd" },
+      { id: "3v3", label: "3V3", role: "pwr" },
+      { id: "en", label: "EN", role: "ctrl" },
+      { id: "rst", label: "RST", role: "ctrl" },
+      { id: "gnd2", label: "GND", role: "gnd" },
+      { id: "vin", label: "VIN", role: "pwr" },
+    ],
+    bottomPins: [
+      { id: "gpio16", label: "D0", role: "io" },
+      { id: "gpio5", label: "D1", role: "comm" },
+      { id: "gpio4", label: "D2", role: "comm" },
+      { id: "gpio0", label: "D3", role: "io" },
+      { id: "gpio2", label: "D4", role: "io" },
+      { id: "3v3_2", label: "3V3", role: "pwr" },
+      { id: "gnd3", label: "GND", role: "gnd" },
+      { id: "gpio14", label: "D5", role: "io" },
+      { id: "gpio12", label: "D6", role: "io" },
+      { id: "gpio13", label: "D7", role: "io" },
+      { id: "gpio15", label: "D8", role: "io" },
+      { id: "rx0", label: "RX", role: "comm" },
+      { id: "tx0", label: "TX", role: "comm" },
+      { id: "gnd4", label: "GND", role: "gnd" },
+      { id: "3v3_3", label: "3V3", role: "pwr" },
+    ],
+  }),
+  "mcu.esp32_nodemcu": buildDualRowMcuSpec({
+    label: "ESP32 NODEMCU-32S",
+    subtitle: "WiFi/BLE • 3.3V • 38-Pin",
+    color: "#1b263b",
+    accent: "#415a77",
+    width: 370,
+    height: 150,
+    marginX: 16,
+    topY: 16,
+    bottomY: 134,
+    topPins: [
+      { id: "3v3", label: "3V3", role: "pwr" },
+      { id: "en", label: "EN", role: "ctrl" },
+      { id: "vp", label: "VP", role: "analog" },
+      { id: "vn", label: "VN", role: "analog" },
+      { id: "gpio34", label: "34", role: "analog" },
+      { id: "gpio35", label: "35", role: "analog" },
+      { id: "gpio32", label: "32", role: "io" },
+      { id: "gpio33", label: "33", role: "io" },
+      { id: "gpio25", label: "25", role: "io" },
+      { id: "gpio26", label: "26", role: "io" },
+      { id: "gpio27", label: "27", role: "io" },
+      { id: "gpio14", label: "14", role: "io" },
+      { id: "gpio12", label: "12", role: "io" },
+      { id: "gnd", label: "GND", role: "gnd" },
+      { id: "gpio13", label: "13", role: "io" },
+      { id: "gpio9", label: "SD2", role: "io" },
+      { id: "gpio10", label: "SD3", role: "io" },
+      { id: "cmd", label: "CMD", role: "io" },
+      { id: "5v", label: "5V", role: "pwr" },
+    ],
+    bottomPins: [
+      { id: "gnd2", label: "GND", role: "gnd" },
+      { id: "gpio23", label: "23", role: "io" },
+      { id: "gpio22", label: "22", role: "comm" },
+      { id: "tx0", label: "TX0", role: "comm" },
+      { id: "rx0", label: "RX0", role: "comm" },
+      { id: "gpio21", label: "21", role: "comm" },
+      { id: "gnd3", label: "GND", role: "gnd" },
+      { id: "gpio19", label: "19", role: "io" },
+      { id: "gpio18", label: "18", role: "io" },
+      { id: "gpio5", label: "5", role: "io" },
+      { id: "gpio17", label: "17", role: "comm" },
+      { id: "gpio16", label: "16", role: "comm" },
+      { id: "gpio4", label: "4", role: "io" },
+      { id: "gpio0", label: "0", role: "io" },
+      { id: "gpio2", label: "2", role: "io" },
+      { id: "gpio15", label: "15", role: "io" },
+      { id: "sd1", label: "SD1", role: "io" },
+      { id: "sd0", label: "SD0", role: "io" },
+      { id: "clk", label: "CLK", role: "comm" },
+    ],
+  }),
+  "mcu.esp32_s3": buildDualRowMcuSpec({
+    label: "ESP32-S3 DEVKIT",
+    subtitle: "Dual-Core • 3.3V • 44-Pin",
+    color: "#111827",
+    accent: "#374151",
+    width: 400,
+    height: 150,
+    marginX: 16,
+    topY: 16,
+    bottomY: 134,
+    topPins: [
+      { id: "3v3", label: "3V3", role: "pwr" },
+      { id: "3v3_2", label: "3V3", role: "pwr" },
+      { id: "rst", label: "RST", role: "ctrl" },
+      { id: "a0", label: "A0", role: "analog" },
+      { id: "gpio0", label: "0", role: "io" },
+      { id: "gpio1", label: "1", role: "io" },
+      { id: "gpio2", label: "2", role: "io" },
+      { id: "gpio3", label: "3", role: "io" },
+      { id: "gpio4", label: "4", role: "io" },
+      { id: "gpio5", label: "5", role: "io" },
+      { id: "gpio6", label: "6", role: "io" },
+      { id: "gpio7", label: "7", role: "io" },
+      { id: "gpio8", label: "8", role: "io" },
+      { id: "gpio9", label: "9", role: "io" },
+      { id: "gpio10", label: "10", role: "io" },
+      { id: "gpio11", label: "11", role: "io" },
+      { id: "gpio12", label: "12", role: "io" },
+      { id: "gpio13", label: "13", role: "io" },
+      { id: "gpio14", label: "14", role: "io" },
+      { id: "gpio15", label: "15", role: "io" },
+      { id: "gpio16", label: "16", role: "io" },
+      { id: "gpio17", label: "17", role: "io" },
+    ],
+    bottomPins: [
+      { id: "5v", label: "5V", role: "pwr" },
+      { id: "gnd", label: "GND", role: "gnd" },
+      { id: "gnd2", label: "GND", role: "gnd" },
+      { id: "gnd3", label: "GND", role: "gnd" },
+      { id: "gpio18", label: "18", role: "io" },
+      { id: "gpio19", label: "19", role: "io" },
+      { id: "gpio20", label: "20", role: "io" },
+      { id: "gpio21", label: "21", role: "io" },
+      { id: "gpio35", label: "35", role: "io" },
+      { id: "gpio36", label: "36", role: "io" },
+      { id: "gpio37", label: "37", role: "io" },
+      { id: "gpio38", label: "38", role: "io" },
+      { id: "gpio39", label: "39", role: "io" },
+      { id: "gpio40", label: "40", role: "io" },
+      { id: "gpio41", label: "41", role: "io" },
+      { id: "gpio42", label: "42", role: "io" },
+      { id: "gpio43", label: "TX", role: "comm" },
+      { id: "gpio44", label: "RX", role: "comm" },
+      { id: "gpio45", label: "45", role: "io" },
+      { id: "gpio46", label: "46", role: "io" },
+      { id: "gpio47", label: "47", role: "io" },
+      { id: "gpio48", label: "48", role: "io" },
+    ],
+  }),
+  "mcu.stm32": buildDualRowMcuSpec({
+    label: "STM32 BLUE PILL",
+    subtitle: "STM32F103C8T6",
+    color: "#1d4ed8",
+    accent: "#2563eb",
+    width: 300,
+    height: 120,
+    marginX: 16,
+    topY: 14,
+    bottomY: 106,
+    topPins: [
+      { id: "pb12", label: "B12", role: "io" },
+      { id: "pb13", label: "B13", role: "io" },
+      { id: "pb14", label: "B14", role: "io" },
+      { id: "pb15", label: "B15", role: "io" },
+      { id: "pa8", label: "A8", role: "io" },
+      { id: "pa9", label: "A9", role: "comm" },
+      { id: "pa10", label: "A10", role: "comm" },
+      { id: "pa11", label: "A11", role: "io" },
+      { id: "pa12", label: "A12", role: "io" },
+      { id: "pa15", label: "A15", role: "io" },
+      { id: "pb3", label: "B3", role: "io" },
+      { id: "pb4", label: "B4", role: "io" },
+      { id: "pb5", label: "B5", role: "io" },
+      { id: "pb6", label: "B6", role: "comm" },
+      { id: "pb7", label: "B7", role: "comm" },
+      { id: "pb8", label: "B8", role: "io" },
+      { id: "pb9", label: "B9", role: "io" },
+      { id: "5v", label: "5V", role: "pwr" },
+      { id: "gnd2", label: "GND", role: "gnd" },
+      { id: "3v3", label: "3V3", role: "pwr" },
+    ],
+    bottomPins: [
+      { id: "vbat", label: "VB", role: "pwr" },
+      { id: "pc13", label: "C13", role: "io" },
+      { id: "pc14", label: "C14", role: "io" },
+      { id: "pc15", label: "C15", role: "io" },
+      { id: "pa0", label: "A0", role: "analog" },
+      { id: "pa1", label: "A1", role: "analog" },
+      { id: "pa2", label: "A2", role: "analog" },
+      { id: "pa3", label: "A3", role: "analog" },
+      { id: "pa4", label: "A4", role: "analog" },
+      { id: "pa5", label: "A5", role: "analog" },
+      { id: "pa6", label: "A6", role: "analog" },
+      { id: "pa7", label: "A7", role: "analog" },
+      { id: "pb0", label: "B0", role: "analog" },
+      { id: "pb1", label: "B1", role: "analog" },
+      { id: "pb10", label: "B10", role: "comm" },
+      { id: "pb11", label: "B11", role: "comm" },
+      { id: "rst", label: "RST", role: "ctrl" },
+      { id: "3v3_2", label: "3V3", role: "pwr" },
+      { id: "gnd", label: "GND", role: "gnd" },
+      { id: "gnd3", label: "GND", role: "gnd" },
+    ],
+  }),
+  "mcu.raspberry_pi_pico": buildDualRowMcuSpec({
+    label: "RASPBERRY PI PICO",
+    subtitle: "RP2040 • 3.3V • 40-Pin",
+    color: "#15803d",
+    accent: "#16a34a",
+    width: 340,
+    height: 120,
+    marginX: 16,
+    topY: 14,
+    bottomY: 106,
+    topPins: [
+      { id: "vbus", label: "VBUS", role: "pwr" },
+      { id: "vsys", label: "VSYS", role: "pwr" },
+      { id: "gnd", label: "GND", role: "gnd" },
+      { id: "3v3_en", label: "EN", role: "ctrl" },
+      { id: "3v3", label: "3V3", role: "pwr" },
+      { id: "adc_vref", label: "VREF", role: "analog" },
+      { id: "gp28", label: "28", role: "analog" },
+      { id: "agnd", label: "AGND", role: "gnd" },
+      { id: "gp27", label: "27", role: "analog" },
+      { id: "gp26", label: "26", role: "analog" },
+      { id: "run", label: "RUN", role: "ctrl" },
+      { id: "gp22", label: "22", role: "io" },
+      { id: "gnd2", label: "GND", role: "gnd" },
+      { id: "gp21", label: "21", role: "io" },
+      { id: "gp20", label: "20", role: "io" },
+      { id: "gp19", label: "19", role: "io" },
+      { id: "gp18", label: "18", role: "io" },
+      { id: "gnd3", label: "GND", role: "gnd" },
+      { id: "gp17", label: "17", role: "io" },
+      { id: "gp16", label: "16", role: "io" },
+    ],
+    bottomPins: [
+      { id: "gp0", label: "0", role: "io" },
+      { id: "gp1", label: "1", role: "io" },
+      { id: "gnd4", label: "GND", role: "gnd" },
+      { id: "gp2", label: "2", role: "io" },
+      { id: "gp3", label: "3", role: "io" },
+      { id: "gp4", label: "4", role: "io" },
+      { id: "gp5", label: "5", role: "io" },
+      { id: "gnd5", label: "GND", role: "gnd" },
+      { id: "gp6", label: "6", role: "io" },
+      { id: "gp7", label: "7", role: "io" },
+      { id: "gp8", label: "8", role: "io" },
+      { id: "gp9", label: "9", role: "io" },
+      { id: "gnd6", label: "GND", role: "gnd" },
+      { id: "gp10", label: "10", role: "io" },
+      { id: "gp11", label: "11", role: "io" },
+      { id: "gp12", label: "12", role: "io" },
+      { id: "gp13", label: "13", role: "io" },
+      { id: "gnd7", label: "GND", role: "gnd" },
+      { id: "gp14", label: "14", role: "io" },
+      { id: "gp15", label: "15", role: "io" },
+    ],
+  }),
+};
+
+const DIP_SPECS = {
+  "ic.ne555": { label: "NE555", pins: ["gnd", "trig", "out", "reset", "ctrl", "thresh", "disch", "vcc"] },
+  "timer.ne555": { label: "NE555", pins: ["gnd", "trig", "out", "reset", "ctrl", "thresh", "disch", "vcc"] },
+  "ic.ne556": {
+    label: "NE556",
+    pins: ["disch1", "thresh1", "ctrl1", "reset1", "out1", "trig1", "gnd", "trig2", "out2", "reset2", "ctrl2", "thresh2", "disch2", "vcc"],
+  },
+  "ic.lm358": { label: "LM358", pins: ["out1", "in1_neg", "in1_pos", "gnd", "in2_pos", "in2_neg", "out2", "vcc"] },
+  "ic.lm741": { label: "LM741", pins: ["off1", "in_neg", "in_pos", "v_neg", "off2", "out", "v_pos", "nc"] },
+  "ic.tl072": { label: "TL072", pins: ["out1", "in1_neg", "in1_pos", "v_neg", "in2_pos", "in2_neg", "out2", "v_pos"] },
+  "ic.lm393": { label: "LM393", pins: ["out1", "in1_neg", "in1_pos", "gnd", "in2_pos", "in2_neg", "out2", "vcc"] },
+  "ic.ds1307": { label: "DS1307", pins: ["x1", "x2", "vbat", "gnd", "sda", "scl", "sqw", "vcc"] },
+  "ic.at24c256": { label: "24C256", pins: ["a0", "a1", "a2", "gnd", "sda", "scl", "wp", "vcc"] },
+  "ic.4n35": { label: "4N35", pins: ["anode", "cathode", "nc", "emitter", "collector", "base"] },
+  "ic.74hc00": { label: "74HC00", pins: ["1a", "1b", "1y", "2a", "2b", "2y", "gnd", "3y", "3a", "3b", "4y", "4a", "4b", "vcc"] },
+  "ic.74hc02": { label: "74HC02", pins: ["1y", "1a", "1b", "2y", "2a", "2b", "gnd", "3a", "3b", "3y", "4a", "4b", "4y", "vcc"] },
+  "ic.74hc04": { label: "74HC04", pins: ["1a", "1y", "2a", "2y", "3a", "3y", "gnd", "4y", "4a", "5y", "5a", "6y", "6a", "vcc"] },
+  "ic.74hc08": { label: "74HC08", pins: ["1a", "1b", "1y", "2a", "2b", "2y", "gnd", "3y", "3a", "3b", "4y", "4a", "4b", "vcc"] },
+  "ic.74hc32": { label: "74HC32", pins: ["1a", "1b", "1y", "2a", "2b", "2y", "gnd", "3y", "3a", "3b", "4y", "4a", "4b", "vcc"] },
+  "ic.74hc86": { label: "74HC86", pins: ["1a", "1b", "1y", "2a", "2b", "2y", "gnd", "3y", "3a", "3b", "4y", "4a", "4b", "vcc"] },
+  "ic.74hc595": {
+    label: "74HC595",
+    pins: ["qb", "qc", "qd", "qe", "qf", "qg", "qh", "gnd", "qh_prime", "srclr", "srclk", "rclk", "oe", "ser", "qa", "vcc"],
+  },
+  "ic.cd4017": {
+    label: "CD4017",
+    pins: ["q5", "q1", "q0", "q2", "q6", "q7", "q3", "gnd", "q8", "q4", "q9", "co", "en", "clk", "rst", "vcc"],
+  },
+  "ic.74hc138": {
+    label: "74HC138",
+    pins: ["a0", "a1", "a2", "e1", "e2", "e3", "y7", "gnd", "y6", "y5", "y4", "y3", "y2", "y1", "y0", "vcc"],
+  },
+  "ic.74ls47": {
+    label: "74LS47",
+    pins: ["b", "c", "lt", "bi", "rbi", "d", "a", "gnd", "e", "d_out", "c_out", "b_out", "a_out", "g_out", "f_out", "vcc"],
+  },
+  "ic.cd4051": {
+    label: "CD4051",
+    pins: ["y4", "y6", "z", "y7", "y5", "inh", "vee", "gnd", "s2", "s1", "s0", "y3", "y0", "y1", "y2", "vdd"],
+  },
+  "ic.l293d": {
+    label: "L293D",
+    pins: ["en1", "in1", "out1", "gnd1", "gnd2", "out2", "in2", "vcc2", "en2", "in3", "out3", "gnd3", "gnd4", "out4", "in4", "vcc1"],
+  },
+  "ic.uln2003": {
+    label: "ULN2003",
+    pins: ["in1", "in2", "in3", "in4", "in5", "in6", "in7", "gnd", "com", "out7", "out6", "out5", "out4", "out3", "out2", "out1"],
+  },
+  "ic.a4988": {
+    label: "A4988",
+    pins: ["en", "ms1", "ms2", "ms3", "rst", "slp", "step", "dir", "gnd_log", "vdd", "1b", "1a", "2a", "2b", "gnd_mot", "vmot"],
+  },
+  "ic.mcp3008": {
+    label: "MCP3008",
+    pins: ["ch0", "ch1", "ch2", "ch3", "ch4", "ch5", "ch6", "ch7", "dgnd", "cs", "din", "dout", "clk", "agnd", "vref", "vdd"],
+  },
+  "ic.pcf8574": {
+    label: "PCF8574",
+    pins: ["a0", "a1", "a2", "p0", "p1", "p2", "p3", "gnd", "p4", "p5", "p6", "p7", "int", "scl", "sda", "vcc"],
+  },
+  "ic.max232": {
+    label: "MAX232",
+    pins: ["c1p", "vp", "c1n", "c2p", "c2n", "vn", "t2out", "r2in", "r2out", "t2in", "t1in", "r1out", "r1in", "t1out", "gnd", "vcc"],
+  },
+};
+
+const RESISTOR_BAND_COLORS = [
+  "#1c1917", // 0 black
+  "#7c2d12", // 1 brown
+  "#dc2626", // 2 red
+  "#ea580c", // 3 orange
+  "#eab308", // 4 yellow
+  "#16a34a", // 5 green
+  "#2563eb", // 6 blue
+  "#7c3aed", // 7 violet
+  "#6b7280", // 8 grey
+  "#f8fafc", // 9 white
+];
+
+function parseResistanceValue(raw) {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string") {
+    const s = raw.trim().toLowerCase().replace(/ω|ohm|ohms/g, "");
+    const m = /^(\d+(?:\.\d+)?)\s*([kmg])?$/.exec(s);
+    if (m) {
+      const base = parseFloat(m[1]);
+      const unit = m[2];
+      if (unit === "k") return base * 1e3;
+      if (unit === "m") return base * 1e6;
+      if (unit === "g") return base * 1e9;
+      return base;
+    }
+    const parsed = parseFloat(s);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 1000;
+}
+
+function resistorBands(resistance = 1000) {
+  let val = parseResistanceValue(resistance);
+  if (!Number.isFinite(val) || val <= 0) val = 1000;
+  let exp = 0;
+  while (val >= 100) {
+    val /= 10;
+    exp += 1;
+  }
+  while (val < 10 && exp > -2) {
+    val *= 10;
+    exp -= 1;
+  }
+  const rounded = Math.round(val);
+  const d1 = Math.min(9, Math.max(0, Math.floor(rounded / 10)));
+  const d2 = Math.min(9, Math.max(0, rounded % 10));
+  const multColor =
+    exp === -1 ? "#d4af37" : exp === -2 ? "#cbd5e1" : RESISTOR_BAND_COLORS[Math.min(9, Math.max(0, exp))];
+  return [RESISTOR_BAND_COLORS[d1], RESISTOR_BAND_COLORS[d2], multColor, "#d4af37"];
+}
+
+function getDipLayout(spec) {
+  const half = Math.ceil(spec.pins.length / 2);
+  const pitch = 14;
+  const width = Math.max(72, half * pitch + 24);
+  const height = 62;
+  const ports = {};
+  const pinMeta = [];
+  for (let i = 0; i < half; i += 1) {
+    const x = 18 + i * pitch;
+    const botPin = spec.pins[i];
+    if (botPin) {
+      ports[botPin] = { x, y: height - 6, label: botPin.toUpperCase() };
+      pinMeta.push({ id: botPin, num: i + 1, x, y: height - 6, side: "bottom" });
+    }
+    const topPin = spec.pins[spec.pins.length - 1 - i];
+    if (topPin) {
+      ports[topPin] = { x, y: 6, label: topPin.toUpperCase() };
+      pinMeta.push({ id: topPin, num: spec.pins.length - i, x, y: 6, side: "top" });
+    }
+  }
+  return { width, height, ports, pinMeta, label: spec.label };
+}
+
+const LCD_TOP_PINS = ["gnd", "vcc", "vo", "rs", "rw", "en", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "led_a", "led_k"];
+const LCD_SIDE_PINS = ["vss", "vdd", "v0", "e", "a", "k"];
+
+export function getComponentGeometry(component) {
+  const model = resolveModelId(component?.model_id || component?.type || "");
+
+  if (model === "physical.breadboard_830") {
+    return { width: BOARD_WIDTH, height: BOARD_HEIGHT, ports: {}, isBreadboard: true };
+  }
+  if (model === "physical.perfboard") {
+    return { width: 320, height: 220, ports: {} };
+  }
+  if (MCU_SPECS[model]) {
+    const spec = MCU_SPECS[model];
+    return { width: spec.width, height: spec.height, ports: spec.ports, mcuSpec: spec };
+  }
+  if (DIP_SPECS[model]) {
+    const dip = getDipLayout(DIP_SPECS[model]);
+    return { width: dip.width, height: dip.height, ports: dip.ports, dipSpec: dip };
+  }
+
+  switch (model) {
+    case "passive.resistor":
+    case "sensor.ldr":
+    case "sensor.thermistor":
+      return {
+        width: 112,
+        height: 34,
+        ports: {
+          a: { x: 8, y: 17, label: "A" },
+          b: { x: 104, y: 17, label: "B" },
+        },
+      };
+    case "passive.potentiometer":
+      return {
+        width: 82,
+        height: 82,
+        ports: {
+          a: { x: 18, y: 74, label: "1" },
+          wiper: { x: 41, y: 74, label: "W" },
+          b: { x: 64, y: 74, label: "3" },
+        },
+      };
+    case "passive.capacitor":
+      return {
+        width: 64,
+        height: 54,
+        ports: {
+          a: { x: 20, y: 48, label: "A" },
+          b: { x: 44, y: 48, label: "B" },
+        },
+      };
+    case "passive.electrolytic_capacitor":
+      return {
+        width: 64,
+        height: 68,
+        ports: {
+          pos: { x: 20, y: 62, label: "+" },
+          neg: { x: 44, y: 62, label: "-" },
+        },
+      };
+    case "passive.inductor":
+      return {
+        width: 98,
+        height: 36,
+        ports: {
+          a: { x: 8, y: 18, label: "A" },
+          b: { x: 90, y: 18, label: "B" },
+        },
+      };
+    case "display.led":
+    case "semiconductor.led":
+      return {
+        width: 60,
+        height: 68,
+        ports: {
+          anode: { x: 22, y: 62, label: "+" },
+          cathode: { x: 38, y: 62, label: "-" },
+        },
+      };
+    case "display.rgb_led":
+      return {
+        width: 78,
+        height: 70,
+        ports: {
+          red: { x: 14, y: 64, label: "R" },
+          cathode: { x: 32, y: 64, label: "-" },
+          green: { x: 50, y: 64, label: "G" },
+          blue: { x: 66, y: 64, label: "B" },
+        },
+      };
+    case "semiconductor.diode":
+    case "semiconductor.zener":
+    case "semiconductor.schottky":
+      return {
+        width: 98,
+        height: 34,
+        ports: {
+          anode: { x: 8, y: 17, label: "A" },
+          cathode: { x: 90, y: 17, label: "K" },
+        },
+      };
+    case "semiconductor.bjt_npn":
+    case "semiconductor.bjt_pnp":
+      // Standard TO-92 JEDEC pinout (2N2222 / 2N3904, flat face forward): E-B-C
+      return {
+        width: 74,
+        height: 66,
+        ports: {
+          emitter: { x: 17, y: 60, label: "E" },
+          base: { x: 37, y: 60, label: "B" },
+          collector: { x: 57, y: 60, label: "C" },
+        },
+      };
+    case "semiconductor.mosfet_n":
+    case "semiconductor.mosfet_p":
+      return {
+        width: 76,
+        height: 72,
+        ports: {
+          gate: { x: 18, y: 66, label: "G" },
+          drain: { x: 38, y: 66, label: "D" },
+          source: { x: 58, y: 66, label: "S" },
+        },
+      };
+    case "ic.lm7805":
+    case "ic.lm317":
+    case "ic.ams1117_3v3":
+      return {
+        width: 78,
+        height: 72,
+        ports:
+          model === "ic.lm317"
+            ? {
+                adj: { x: 18, y: 66, label: "ADJ" },
+                vout: { x: 39, y: 66, label: "OUT" },
+                vin: { x: 60, y: 66, label: "IN" },
+              }
+            : model === "ic.ams1117_3v3"
+            ? {
+                gnd: { x: 18, y: 66, label: "GND" },
+                vout: { x: 39, y: 66, label: "OUT" },
+                vin: { x: 60, y: 66, label: "IN" },
+              }
+            : {
+                vin: { x: 18, y: 66, label: "IN" },
+                gnd: { x: 39, y: 66, label: "GND" },
+                vout: { x: 60, y: 66, label: "OUT" },
+              },
+      };
+    case "switch.pushbutton":
+      return {
+        width: 68,
+        height: 68,
+        ports: {
+          a: { x: 14, y: 14, label: "1A" },
+          b: { x: 54, y: 14, label: "2A" },
+          a2: { x: 14, y: 54, label: "1B" },
+          b2: { x: 54, y: 54, label: "2B" },
+        },
+      };
+    case "switch.spdt":
+    case "switch.slide":
+      return {
+        width: 76,
+        height: 52,
+        ports: {
+          a: { x: 18, y: 46, label: "1" },
+          com: { x: 38, y: 46, label: "COM" },
+          b: { x: 58, y: 46, label: "2" },
+        },
+      };
+    case "switch.spst":
+      return {
+        width: 74,
+        height: 46,
+        ports: {
+          a: { x: 16, y: 38, label: "A" },
+          b: { x: 58, y: 38, label: "B" },
+        },
+      };
+    case "source.dc_voltage":
+    case "source.ac_voltage":
+    case "source.battery":
+    case "source.dc_current":
+      return {
+        width: 86,
+        height: 86,
+        ports: {
+          pos: { x: 26, y: 80, label: "+" },
+          neg: { x: 60, y: 80, label: "-" },
+        },
+      };
+    case "reference.ground":
+      return {
+        width: 44,
+        height: 44,
+        ports: {
+          gnd: { x: 22, y: 8, label: "GND" },
+        },
+      };
+    case "display.lcd_character": {
+      const width = 270;
+      const height = 114;
+      const ports = {};
+      LCD_TOP_PINS.forEach((pin, idx) => {
+        ports[pin] = { x: 18 + idx * 15.5, y: 10, label: pin.toUpperCase() };
+      });
+      LCD_SIDE_PINS.forEach((alias, idx) => {
+        const mapped = ["gnd", "vcc", "vo", "en", "led_a", "led_k"][idx];
+        ports[alias] = { ...ports[mapped] };
+      });
+      return { width, height, ports };
+    }
+    case "display.oled_ssd1306":
+      return {
+        width: 112,
+        height: 92,
+        ports: {
+          gnd: { x: 24, y: 10, label: "GND" },
+          vcc: { x: 46, y: 10, label: "VCC" },
+          scl: { x: 68, y: 10, label: "SCL" },
+          sda: { x: 90, y: 10, label: "SDA" },
+        },
+      };
+    case "display.seven_segment":
+      return {
+        width: 86,
+        height: 110,
+        ports: {
+          g: { x: 15, y: 8, label: "G" },
+          f: { x: 29, y: 8, label: "F" },
+          com_top: { x: 43, y: 8, label: "COM" },
+          a: { x: 57, y: 8, label: "A" },
+          b: { x: 71, y: 8, label: "B" },
+          e: { x: 15, y: 102, label: "E" },
+          d: { x: 29, y: 102, label: "D" },
+          com: { x: 43, y: 102, label: "COM" },
+          c: { x: 57, y: 102, label: "C" },
+          dp: { x: 71, y: 102, label: "DP" },
+        },
+      };
+    case "sensor.ultrasonic_hcsr04":
+      return {
+        width: 128,
+        height: 68,
+        ports: {
+          vcc: { x: 34, y: 62, label: "VCC" },
+          trig: { x: 54, y: 62, label: "TRIG" },
+          echo: { x: 74, y: 62, label: "ECHO" },
+          gnd: { x: 94, y: 62, label: "GND" },
+        },
+      };
+    case "actuator.buzzer":
+      return {
+        width: 68,
+        height: 68,
+        ports: {
+          pos: { x: 22, y: 62, label: "+" },
+          neg: { x: 46, y: 62, label: "-" },
+        },
+      };
+    case "actuator.dc_motor":
+      return {
+        width: 96,
+        height: 64,
+        ports: {
+          pos: { x: 12, y: 22, label: "+" },
+          neg: { x: 12, y: 42, label: "-" },
+        },
+      };
+    case "actuator.servo":
+      return {
+        width: 98,
+        height: 68,
+        ports: {
+          gnd: { x: 24, y: 62, label: "GND" },
+          vcc: { x: 49, y: 62, label: "VCC" },
+          sig: { x: 74, y: 62, label: "SIG" },
+        },
+      };
+    default: {
+      const explicitPorts = component?.ports || component?.pins;
+      if (Array.isArray(explicitPorts) && explicitPorts.length > 0) {
+        const width = Math.max(96, explicitPorts.length * 22 + 24);
+        const height = 64;
+        const ports = {};
+        explicitPorts.forEach((p, idx) => {
+          const id = typeof p === "string" ? p : p.id || `p${idx}`;
+          ports[id] = { x: 20 + idx * 22, y: height - 8, label: id.toUpperCase() };
+        });
+        return { width, height, ports };
+      }
+      return {
+        width: 96,
+        height: 56,
+        ports: {
+          a: { x: 12, y: 28, label: "A" },
+          b: { x: 84, y: 28, label: "B" },
+        },
+      };
+    }
+  }
+}
+
+export function resolvePortWorldPosition(component, portId) {
+  if (!component) return null;
+  const model = resolveModelId(component.model_id || component.type || "");
+  const compX = Number(component.x ?? component.position?.x ?? 0);
+  const compY = Number(component.y ?? component.position?.y ?? 0);
+  const rotation = Number(component.rotation ?? 0);
+
+  if (model === "physical.breadboard_830") {
+    const holeCoords = getBreadboardHoleCoords(portId);
+    if (!holeCoords) return null;
+    const rotated = rotatePoint(holeCoords.x, holeCoords.y, BOARD_WIDTH / 2, BOARD_HEIGHT / 2, rotation);
+    return { x: compX + rotated.x, y: compY + rotated.y };
+  }
+
+  const geo = getComponentGeometry(component);
+  const key = String(portId || "").toLowerCase();
+  const port = geo.ports[portId] || geo.ports[key] || Object.values(geo.ports)[0];
+  if (!port) return { x: compX + geo.width / 2, y: compY + geo.height / 2 };
+
+  const rotated = rotatePoint(port.x, port.y, geo.width / 2, geo.height / 2, rotation);
+  return { x: compX + rotated.x, y: compY + rotated.y };
+}
+
+export function resolveEndpointWorldPosition(endpoint, componentMap) {
+  if (!endpoint) return null;
+  if (typeof endpoint.x === "number" && typeof endpoint.y === "number" && !endpoint.componentId) {
+    return { x: endpoint.x, y: endpoint.y };
+  }
+  const compId = endpoint.componentId || endpoint.component_id || endpoint.comp;
+  const portId = endpoint.portId || endpoint.port_id || endpoint.port || endpoint.hole;
+  const comp = componentMap[compId];
+  if (!comp) return null;
+  return resolvePortWorldPosition(comp, portId);
+}
+
+const PIN_ROLE_COLORS = {
+  pwr: "#ef4444",
+  gnd: "#111827",
+  analog: "#f59e0b",
+  pwm: "#8b5cf6",
+  comm: "#0ea5e9",
+  ctrl: "#64748b",
+  io: "#22c55e",
+};
+
+const WIRE_PALETTE = [
+  { name: "Red", hex: "#ef4444" },
+  { name: "Black", hex: "#1e293b" },
+  { name: "Blue", hex: "#3b82f6" },
+  { name: "Green", hex: "#22c55e" },
+  { name: "Yellow", hex: "#eab308" },
+  { name: "Orange", hex: "#f97316" },
+  { name: "Purple", hex: "#a855f7" },
+  { name: "White", hex: "#e2e8f0" },
+];
+
+function buildWirePath(p1, p2) {
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1) return `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`;
+  // Gentle Tinkercad-style jumper curve with slight vertical sag/lift
+  const bend = Math.min(70, Math.max(18, dist * 0.22));
+  const c1x = p1.x + dx * 0.25;
+  const c1y = p1.y - bend * 0.35;
+  const c2x = p2.x - dx * 0.25;
+  const c2y = p2.y - bend * 0.35;
+  return `M ${p1.x} ${p1.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`;
+}
+
+function getTelemetryForComponent(compId, telemetry, simulationState) {
+  return (
+    telemetry?.[compId] ||
+    simulationState?.components?.[compId] ||
+    simulationState?.[compId] ||
+    {}
+  );
+}
+
+export default function Tinkercad2D({
+  components = [],
+  wires = [],
+  selectedId = null,
+  selectedWireId = null,
+  onSelectComponent,
+  onSelectWire,
+  onUpdateComponent,
+  onAddWire,
+  onDeleteWire,
+  onDeleteComponent,
+  onToggleSwitch,
+  telemetry = {},
+  simulationState = {},
+  readOnly = false,
+  wireColor: externalWireColor,
+}) {
+  const svgRef = useRef(null);
+  const [viewBox, setViewBox] = useState({ x: -80, y: -60, w: 1280, h: 720 });
+  const [panState, setPanState] = useState(null);
+  const [dragState, setDragState] = useState(null);
+  const [wireDraft, setWireDraft] = useState(null);
+  const [hoveredHole, setHoveredHole] = useState(null); // { boardId, holeId }
+  const [hoveredPort, setHoveredPort] = useState(null); // { componentId, portId, label, x, y }
+  const [activeWireColor, setActiveWireColor] = useState(externalWireColor || "#22c55e");
+  const [snapToGrid, setSnapToGrid] = useState(true);
+
+  useEffect(() => {
+    if (externalWireColor) setActiveWireColor(externalWireColor);
+  }, [externalWireColor]);
+
+  const componentMap = useMemo(() => {
+    const map = {};
+    components.forEach((c) => {
+      map[c.id] = c;
+    });
+    return map;
+  }, [components]);
+
+  const breadboards = useMemo(
+    () => components.filter((c) => resolveModelId(c.model_id || c.type) === "physical.breadboard_830"),
+    [components]
+  );
+
+  const connectedHoleSet = useMemo(() => {
+    if (!hoveredHole) return new Set();
+    return new Set(getConnectedBreadboardHoles(hoveredHole.holeId));
+  }, [hoveredHole]);
+
+  const screenToWorld = useCallback(
+    (clientX, clientY) => {
+      const svg = svgRef.current;
+      if (!svg) return { x: 0, y: 0 };
+      const ctm = svg.getScreenCTM();
+      if (ctm) {
+        const pt = svg.createSVGPoint();
+        pt.x = clientX;
+        pt.y = clientY;
+        const world = pt.matrixTransform(ctm.inverse());
+        return { x: world.x, y: world.y };
+      }
+      const rect = svg.getBoundingClientRect();
+      return {
+        x: viewBox.x + ((clientX - rect.left) / rect.width) * viewBox.w,
+        y: viewBox.y + ((clientY - rect.top) / rect.height) * viewBox.h,
+      };
+    },
+    [viewBox]
+  );
+
+  const rotateSelected = useCallback(
+    (delta = 90) => {
+      if (readOnly || !selectedId || !onUpdateComponent) return;
+      const comp = componentMap[selectedId];
+      if (!comp) return;
+      const nextRot = ((Number(comp.rotation || 0) + delta) % 360 + 360) % 360;
+      onUpdateComponent(comp.id, { ...comp, rotation: nextRot });
+    },
+    [readOnly, selectedId, componentMap, onUpdateComponent]
+  );
+
+  const deleteSelected = useCallback(() => {
+    if (readOnly) return;
+    if (selectedWireId && onDeleteWire) {
+      onDeleteWire(selectedWireId);
+    } else if (selectedId && onDeleteComponent) {
+      onDeleteComponent(selectedId);
+    }
+  }, [readOnly, selectedWireId, selectedId, onDeleteWire, onDeleteComponent]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      const tag = e.target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if (e.key === "Escape") {
+        setWireDraft(null);
+      } else if ((e.key === "r" || e.key === "R") && selectedId) {
+        e.preventDefault();
+        rotateSelected(e.shiftKey ? -90 : 90);
+      } else if ((e.key === "Delete" || e.key === "Backspace") && (selectedId || selectedWireId)) {
+        e.preventDefault();
+        deleteSelected();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedId, selectedWireId, rotateSelected, deleteSelected]);
+
+  const handleSvgMouseDown = (e) => {
+    if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+      e.preventDefault();
+      setPanState({
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startViewBox: { ...viewBox },
+      });
+      return;
+    }
+    if (e.target === svgRef.current || e.target.dataset?.canvasBg === "true") {
+      if (wireDraft) {
+        setWireDraft(null);
+      } else {
+        onSelectComponent?.(null);
+        onSelectWire?.(null);
+      }
+    }
+  };
+
+  const handleSvgMouseMove = (e) => {
+    if (panState) {
+      const svg = svgRef.current;
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      const scaleX = panState.startViewBox.w / rect.width;
+      const scaleY = panState.startViewBox.h / rect.height;
+      const dx = (e.clientX - panState.startClientX) * scaleX;
+      const dy = (e.clientY - panState.startClientY) * scaleY;
+      setViewBox({
+        ...panState.startViewBox,
+        x: panState.startViewBox.x - dx,
+        y: panState.startViewBox.y - dy,
+      });
+      return;
+    }
+
+    const pt = screenToWorld(e.clientX, e.clientY);
+
+    if (wireDraft) {
+      setWireDraft((prev) => (prev ? { ...prev, x: pt.x, y: pt.y } : null));
+    }
+
+    if (dragState && !readOnly && onUpdateComponent) {
+      let nextX = pt.x - dragState.offsetX;
+      let nextY = pt.y - dragState.offsetY;
+
+      // Attempt breadboard hole snap for non-breadboard components
+      let snappedToHole = false;
+      const comp = componentMap[dragState.componentId];
+      const model = resolveModelId(comp?.model_id || comp?.type || "");
+
+      if (snapToGrid && comp && model !== "physical.breadboard_830" && breadboards.length > 0) {
+        const geo = getComponentGeometry(comp);
+        const firstPortEntry = Object.entries(geo.ports)[0];
+        if (firstPortEntry) {
+          const [, firstPort] = firstPortEntry;
+          const rot = Number(comp.rotation || 0);
+          const rotPort = rotatePoint(firstPort.x, firstPort.y, geo.width / 2, geo.height / 2, rot);
+          const portWorldX = nextX + rotPort.x;
+          const portWorldY = nextY + rotPort.y;
+
+          for (let i = 0; i < breadboards.length; i += 1) {
+            const bb = breadboards[i];
+            const bbX = Number(bb.x ?? bb.position?.x ?? 0);
+            const bbY = Number(bb.y ?? bb.position?.y ?? 0);
+            const bbRot = Number(bb.rotation ?? 0);
+            const localPt = rotatePoint(
+              portWorldX - bbX,
+              portWorldY - bbY,
+              BOARD_WIDTH / 2,
+              BOARD_HEIGHT / 2,
+              -bbRot
+            );
+            const hole = nearestBreadboardHole(localPt.x, localPt.y, 10);
+            if (hole) {
+              const worldHole = resolvePortWorldPosition(bb, hole.id);
+              if (worldHole) {
+                nextX = worldHole.x - rotPort.x;
+                nextY = worldHole.y - rotPort.y;
+                snappedToHole = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (!snappedToHole && snapToGrid) {
+        nextX = Math.round(nextX / 5) * 5;
+        nextY = Math.round(nextY / 5) * 5;
+      } else {
+        nextX = Math.round(nextX * 10) / 10;
+        nextY = Math.round(nextY * 10) / 10;
+      }
+
+      if (comp) {
+        onUpdateComponent(comp.id, {
+          ...comp,
+          x: nextX,
+          y: nextY,
+          position: comp.position ? { ...comp.position, x: nextX, y: nextY } : undefined,
+        });
+      }
+    }
+  };
+
+  const handleSvgMouseUp = () => {
+    if (panState) setPanState(null);
+    if (dragState) setDragState(null);
+  };
+
+  const handleWheel = (e) => {
+    e.preventDefault();
+    const zoomFactor = e.deltaY > 0 ? 1.12 : 0.89;
+    const cursor = screenToWorld(e.clientX, e.clientY);
+    setViewBox((vb) => {
+      const nextW = Math.min(4000, Math.max(240, vb.w * zoomFactor));
+      const nextH = (nextW / vb.w) * vb.h;
+      const ratio = nextW / vb.w;
+      return {
+        x: cursor.x - (cursor.x - vb.x) * ratio,
+        y: cursor.y - (cursor.y - vb.y) * ratio,
+        w: nextW,
+        h: nextH,
+      };
+    });
+  };
+
+  const startComponentDrag = (e, comp) => {
+    if (e.button !== 0 || e.shiftKey) return;
+    e.stopPropagation();
+    onSelectComponent?.(comp.id);
+    onSelectWire?.(null);
+    if (readOnly) return;
+    const pt = screenToWorld(e.clientX, e.clientY);
+    const compX = Number(comp.x ?? comp.position?.x ?? 0);
+    const compY = Number(comp.y ?? comp.position?.y ?? 0);
+    setDragState({
+      componentId: comp.id,
+      offsetX: pt.x - compX,
+      offsetY: pt.y - compY,
+    });
+  };
+
+  const handlePinOrHoleClick = (e, endpoint) => {
+    e.stopPropagation();
+    if (readOnly) return;
+    const worldPos = resolveEndpointWorldPosition(endpoint, componentMap);
+    if (!worldPos) return;
+
+    if (!wireDraft) {
+      setWireDraft({
+        from: endpoint,
+        startX: worldPos.x,
+        startY: worldPos.y,
+        x: worldPos.x,
+        y: worldPos.y,
+      });
+      return;
+    }
+
+    const sameNode =
+      wireDraft.from.componentId === endpoint.componentId &&
+      wireDraft.from.portId === endpoint.portId;
+    if (!sameNode && onAddWire) {
+      onAddWire({
+        id: `wire_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        from: wireDraft.from,
+        to: endpoint,
+        color: activeWireColor,
+      });
+    }
+    setWireDraft(null);
+  };
+
+  const zoomBy = (factor) => {
+    setViewBox((vb) => {
+      const cx = vb.x + vb.w / 2;
+      const cy = vb.y + vb.h / 2;
+      const nextW = Math.min(4000, Math.max(240, vb.w * factor));
+      const nextH = (nextW / vb.w) * vb.h;
+      return { x: cx - nextW / 2, y: cy - nextH / 2, w: nextW, h: nextH };
+    });
+  };
+
+  const resetView = () => setViewBox({ x: -80, y: -60, w: 1280, h: 720 });
+
+  const renderBreadboard = (comp) => {
+    const isSelected = selectedId === comp.id;
+    return (
+      <g>
+        {/* Outer plastic housing */}
+        <rect
+          x={0}
+          y={0}
+          width={BOARD_WIDTH}
+          height={BOARD_HEIGHT}
+          rx={8}
+          fill="#f8fafc"
+          stroke={isSelected ? "#38bdf8" : "#cbd5e1"}
+          strokeWidth={isSelected ? 3 : 1.5}
+        />
+        {/* Rail divider lines */}
+        <line x1={18} y1={58} x2={BOARD_WIDTH - 18} y2={58} stroke="#e2e8f0" strokeWidth={1.5} />
+        <line x1={18} y1={238} x2={BOARD_WIDTH - 18} y2={238} stroke="#e2e8f0" strokeWidth={1.5} />
+
+        {/* Red (+) and Blue (-) rail stripes */}
+        <line x1={62} y1={21} x2={440} y2={21} stroke="#ef4444" strokeWidth={2} />
+        <line x1={456} y1={21} x2={834} y2={21} stroke="#ef4444" strokeWidth={2} />
+        <line x1={62} y1={52} x2={440} y2={52} stroke="#2563eb" strokeWidth={2} />
+        <line x1={456} y1={52} x2={834} y2={52} stroke="#2563eb" strokeWidth={2} />
+
+        <line x1={62} y1={244} x2={440} y2={244} stroke="#ef4444" strokeWidth={2} />
+        <line x1={456} y1={244} x2={834} y2={244} stroke="#ef4444" strokeWidth={2} />
+        <line x1={62} y1={275} x2={440} y2={275} stroke="#2563eb" strokeWidth={2} />
+        <line x1={456} y1={275} x2={834} y2={275} stroke="#2563eb" strokeWidth={2} />
+
+        {/* Polarity signs */}
+        <text x={36} y={33} fontSize={12} fontWeight="bold" fill="#ef4444">+</text>
+        <text x={37} y={48} fontSize={13} fontWeight="bold" fill="#2563eb">−</text>
+        <text x={36} y={256} fontSize={12} fontWeight="bold" fill="#ef4444">+</text>
+        <text x={37} y={270} fontSize={13} fontWeight="bold" fill="#2563eb">−</text>
+
+        {/* Center DIP trench */}
+        <rect x={28} y={148} width={BOARD_WIDTH - 56} height={10} rx={3} fill="#e2e8f0" stroke="#cbd5e1" strokeWidth={0.8} />
+
+        {/* Row labels (J..F above trench, E..A below trench) */}
+        {TERMINAL_ROW_ORDER.map((letter) => (
+          <React.Fragment key={letter}>
+            <text x={34} y={TERMINAL_ROW_Y[letter] + 3} fontSize={8.5} fontWeight="600" fill="#64748b" textAnchor="middle">
+              {letter}
+            </text>
+            <text x={BOARD_WIDTH - 34} y={TERMINAL_ROW_Y[letter] + 3} fontSize={8.5} fontWeight="600" fill="#64748b" textAnchor="middle">
+              {letter}
+            </text>
+          </React.Fragment>
+        ))}
+
+        {/* Column index markers (1, 5, 10, ..., 60, 63) */}
+        {[1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 63].map((colNum) => {
+          const cx = TERMINAL_START_X + (colNum - 1) * TERMINAL_STEP_X;
+          return (
+            <React.Fragment key={colNum}>
+              <text x={cx} y={72} fontSize={8} fill="#64748b" textAnchor="middle">{colNum}</text>
+              <text x={cx} y={235} fontSize={8} fill="#64748b" textAnchor="middle">{colNum}</text>
+            </React.Fragment>
+          );
+        })}
+
+        {/* Interactive 830 holes */}
+        {ALL_830_HOLES.map((hole) => {
+          const isBoardHovered = hoveredHole?.boardId === comp.id;
+          const isExactHover = isBoardHovered && hoveredHole?.holeId === hole.id;
+          const isConnected = isBoardHovered && connectedHoleSet.has(hole.id);
+          return (
+            <g key={hole.id}>
+              {isConnected && (
+                <circle
+                  cx={hole.x}
+                  cy={hole.y}
+                  r={5.2}
+                  fill={isExactHover ? "rgba(34,197,94,0.45)" : "rgba(34,197,94,0.22)"}
+                  stroke="#16a34a"
+                  strokeWidth={isExactHover ? 1.4 : 0.9}
+                  pointerEvents="none"
+                />
+              )}
+              <rect
+                x={hole.x - 2.6}
+                y={hole.y - 2.6}
+                width={5.2}
+                height={5.2}
+                rx={1}
+                fill={isExactHover ? "#22c55e" : "#1e293b"}
+                stroke={isConnected ? "#22c55e" : "#94a3b8"}
+                strokeWidth={0.5}
+                style={{ cursor: "crosshair" }}
+                onMouseEnter={() => {
+                  setHoveredHole({ boardId: comp.id, holeId: hole.id });
+                  const world = resolvePortWorldPosition(comp, hole.id);
+                  if (world) {
+                    setHoveredPort({ componentId: comp.id, portId: hole.id, label: `BB ${hole.id}`, ...world });
+                  }
+                }}
+                onMouseLeave={() => {
+                  setHoveredHole(null);
+                  setHoveredPort(null);
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) =>
+                  handlePinOrHoleClick(e, { componentId: comp.id, portId: hole.id, hole: hole.id })
+                }
+              />
+            </g>
+          );
+        })}
+      </g>
+    );
+  };
+
+  const renderPortPins = (comp, ports) => {
+    const seen = new Set();
+    return Object.entries(ports).map(([portId, port]) => {
+      const dedupKey = `${port.x},${port.y}`;
+      if (seen.has(dedupKey)) return null;
+      seen.add(dedupKey);
+      const isHovered = hoveredPort?.componentId === comp.id && hoveredPort?.portId === portId;
+      const pinColor = PIN_ROLE_COLORS[port.role] || "#f59e0b";
+      return (
+        <g key={portId}>
+          <circle
+            cx={port.x}
+            cy={port.y}
+            r={isHovered ? 5.5 : 4}
+            fill={isHovered ? "#38bdf8" : "#fbbf24"}
+            stroke={pinColor}
+            strokeWidth={1.6}
+            style={{ cursor: "crosshair" }}
+            onMouseEnter={() => {
+              const world = resolvePortWorldPosition(comp, portId);
+              if (world) {
+                setHoveredPort({
+                  componentId: comp.id,
+                  portId,
+                  label: `${comp.label || comp.id} • ${port.label || portId}`,
+                  ...world,
+                });
+              }
+            }}
+            onMouseLeave={() => setHoveredPort(null)}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => handlePinOrHoleClick(e, { componentId: comp.id, portId })}
+          />
+        </g>
+      );
+    });
+  };
+
+  const renderComponentBody = (comp, geo) => {
+    const model = resolveModelId(comp.model_id || comp.type || "");
+    const isSelected = selectedId === comp.id;
+    const compTelemetry = getTelemetryForComponent(comp.id, telemetry, simulationState);
+    const strokeSel = isSelected ? "#38bdf8" : "#334155";
+    const strokeW = isSelected ? 2.5 : 1.2;
+
+    if (geo.isBreadboard) return renderBreadboard(comp);
+
+    if (model === "physical.perfboard") {
+      return (
+        <g>
+          <rect x={0} y={0} width={geo.width} height={geo.height} rx={6} fill="#14532d" stroke={strokeSel} strokeWidth={strokeW} />
+          <text x={geo.width / 2} y={geo.height / 2} fill="#86efac" fontSize={12} fontWeight="600" textAnchor="middle">
+            PERFBOARD
+          </text>
+        </g>
+      );
+    }
+
+    if (geo.mcuSpec) {
+      const spec = geo.mcuSpec;
+      const picoLedOn = model === "mcu.raspberry_pi_pico" && Boolean(compTelemetry.gp25 || compTelemetry.led);
+      return (
+        <g>
+          {/* PCB */}
+          <rect x={0} y={0} width={spec.width} height={spec.height} rx={8} fill={spec.color} stroke={strokeSel} strokeWidth={strokeW} />
+          {/* USB connector */}
+          <rect x={-6} y={spec.height / 2 - 18} width={22} height={36} rx={3} fill="#cbd5e1" stroke="#64748b" strokeWidth={1} />
+          {/* Main MCU IC package */}
+          <rect
+            x={spec.width / 2 - 36}
+            y={spec.height / 2 - 20}
+            width={72}
+            height={40}
+            rx={3}
+            fill="#0f172a"
+            stroke="#475569"
+            strokeWidth={1}
+          />
+          {/* Silkscreen */}
+          <text x={spec.width / 2} y={spec.height / 2 - 2} fill="#f8fafc" fontSize={11} fontWeight="700" textAnchor="middle">
+            {spec.label}
+          </text>
+          <text x={spec.width / 2} y={spec.height / 2 + 12} fill="#cbd5e1" fontSize={8.5} textAnchor="middle">
+            {spec.subtitle}
+          </text>
+          {/* Onboard GP25 LED for Raspberry Pi Pico */}
+          {model === "mcu.raspberry_pi_pico" && (
+            <circle
+              cx={34}
+              cy={spec.height / 2 - 18}
+              r={4}
+              fill={picoLedOn ? "#4ade80" : "#14532d"}
+              stroke="#bbf7d0"
+              strokeWidth={0.8}
+            />
+          )}
+          {/* Header strips & labels */}
+          <rect x={10} y={spec.topPins[0].y - 6} width={spec.width - 20} height={12} rx={2} fill="#0f172a" opacity={0.8} />
+          <rect x={10} y={spec.bottomPins[0].y - 6} width={spec.width - 20} height={12} rx={2} fill="#0f172a" opacity={0.8} />
+          {spec.topPins.map((p) => (
+            <text key={`tl-${p.id}`} x={p.x} y={p.y + 16} fill="#e2e8f0" fontSize={6.5} textAnchor="middle">
+              {p.label}
+            </text>
+          ))}
+          {spec.bottomPins.map((p) => (
+            <text key={`bl-${p.id}`} x={p.x} y={p.y - 10} fill="#e2e8f0" fontSize={6.5} textAnchor="middle">
+              {p.label}
+            </text>
+          ))}
+          {renderPortPins(comp, geo.ports)}
+        </g>
+      );
+    }
+
+    if (geo.dipSpec) {
+      const dip = geo.dipSpec;
+      return (
+        <g>
+          <rect x={6} y={10} width={dip.width - 12} height={dip.height - 20} rx={3} fill="#1e293b" stroke={strokeSel} strokeWidth={strokeW} />
+          <path d={`M 6 ${dip.height / 2 - 6} A 6 6 0 0 1 6 ${dip.height / 2 + 6}`} fill="#475569" />
+          <circle cx={15} cy={dip.height - 17} r={2.2} fill="#94a3b8" />
+          <text x={dip.width / 2} y={dip.height / 2 + 3} fill="#e2e8f0" fontSize={10} fontWeight="700" textAnchor="middle">
+            {dip.label}
+          </text>
+          {renderPortPins(comp, geo.ports)}
+        </g>
+      );
+    }
+
+    switch (model) {
+      case "passive.resistor":
+      case "sensor.ldr":
+      case "sensor.thermistor": {
+        const bands = resistorBands(comp.params?.resistance ?? comp.resistance ?? 1000);
+        return (
+          <g>
+            <line x1={8} y1={17} x2={104} y2={17} stroke="#cbd5e1" strokeWidth={3} />
+            <rect x={26} y={7} width={60} height={20} rx={8} fill="#e7c697" stroke={strokeSel} strokeWidth={strokeW} />
+            {model === "passive.resistor" ? (
+              bands.map((color, idx) => (
+                <rect key={idx} x={36 + idx * 11} y={7.5} width={5} height={19} fill={color} />
+              ))
+            ) : (
+              <text x={56} y={20} fontSize={8.5} fontWeight="700" fill="#1e293b" textAnchor="middle">
+                {model === "sensor.ldr" ? "LDR" : "NTC"}
+              </text>
+            )}
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+      }
+
+      case "passive.potentiometer": {
+        const pos = Number(comp.params?.wiper ?? comp.value ?? 0.5);
+        const angle = -135 + pos * 270;
+        return (
+          <g>
+            <rect x={8} y={8} width={66} height={54} rx={8} fill="#1e40af" stroke={strokeSel} strokeWidth={strokeW} />
+            <circle cx={41} cy={35} r={19} fill="#e2e8f0" stroke="#475569" strokeWidth={1.5} />
+            <g transform={`rotate(${angle}, 41, 35)`}>
+              <line x1={41} y1={35} x2={41} y2={19} stroke="#0f172a" strokeWidth={3} strokeLinecap="round" />
+            </g>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+      }
+
+      case "passive.capacitor":
+        return (
+          <g>
+            <line x1={20} y1={28} x2={20} y2={48} stroke="#cbd5e1" strokeWidth={2.5} />
+            <line x1={44} y1={28} x2={44} y2={48} stroke="#cbd5e1" strokeWidth={2.5} />
+            <ellipse cx={32} cy={22} rx={20} ry={14} fill="#d97706" stroke={strokeSel} strokeWidth={strokeW} />
+            <text x={32} y={25} fontSize={8} fontWeight="700" fill="#fff" textAnchor="middle">CAP</text>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+
+      case "passive.electrolytic_capacitor":
+        return (
+          <g>
+            <line x1={20} y1={42} x2={20} y2={62} stroke="#cbd5e1" strokeWidth={2.5} />
+            <line x1={44} y1={42} x2={44} y2={62} stroke="#cbd5e1" strokeWidth={2.5} />
+            <rect x={14} y={8} width={36} height={38} rx={6} fill="#1d4ed8" stroke={strokeSel} strokeWidth={strokeW} />
+            <rect x={39} y={8} width={10} height={38} rx={2} fill="#bfdbfe" />
+            <text x={44} y={31} fontSize={12} fontWeight="700" fill="#1e3a8a" textAnchor="middle">−</text>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+
+      case "passive.inductor":
+        return (
+          <g>
+            <line x1={8} y1={18} x2={22} y2={18} stroke="#cbd5e1" strokeWidth={2.5} />
+            <line x1={76} y1={18} x2={90} y2={18} stroke="#cbd5e1" strokeWidth={2.5} />
+            <path
+              d="M 22 18 Q 29 4 36 18 Q 43 4 50 18 Q 57 4 64 18 Q 71 4 76 18"
+              fill="none"
+              stroke="#b45309"
+              strokeWidth={3.5}
+            />
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+
+      case "display.led":
+      case "semiconductor.led": {
+        const ledColor = comp.params?.color || comp.color || "#ef4444";
+        const brightness = Number(compTelemetry.brightness ?? (compTelemetry.on ? 1 : 0));
+        return (
+          <g>
+            <line x1={22} y1={38} x2={22} y2={62} stroke="#cbd5e1" strokeWidth={2.5} />
+            <line x1={38} y1={42} x2={38} y2={62} stroke="#cbd5e1" strokeWidth={2.5} />
+            {brightness > 0.05 && (
+              <circle cx={30} cy={24} r={22} fill={ledColor} opacity={Math.min(0.65, brightness * 0.65)} />
+            )}
+            <path
+              d="M 16 38 L 16 24 A 14 14 0 0 1 44 24 L 44 38 Z"
+              fill={ledColor}
+              fillOpacity={0.4 + Math.min(0.6, brightness * 0.6)}
+              stroke={strokeSel}
+              strokeWidth={strokeW}
+            />
+            <rect x={14} y={36} width={32} height={5} rx={2} fill={ledColor} />
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+      }
+
+      case "display.rgb_led": {
+        const r = Math.round(Math.min(1, Number(compTelemetry.r || 0)) * 255);
+        const g = Math.round(Math.min(1, Number(compTelemetry.g || 0)) * 255);
+        const b = Math.round(Math.min(1, Number(compTelemetry.b || 0)) * 255);
+        const lit = r + g + b > 10;
+        const rgbFill = lit ? `rgb(${r},${g},${b})` : "#e2e8f0";
+        return (
+          <g>
+            {[14, 32, 50, 66].map((lx) => (
+              <line key={lx} x1={lx} y1={40} x2={lx} y2={64} stroke="#cbd5e1" strokeWidth={2} />
+            ))}
+            {lit && <circle cx={39} cy={24} r={24} fill={rgbFill} opacity={0.45} />}
+            <path d="M 22 40 L 22 24 A 17 17 0 0 1 56 24 L 56 40 Z" fill={rgbFill} stroke={strokeSel} strokeWidth={strokeW} />
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+      }
+
+      case "semiconductor.diode":
+      case "semiconductor.zener":
+      case "semiconductor.schottky":
+        return (
+          <g>
+            <line x1={8} y1={17} x2={90} y2={17} stroke="#cbd5e1" strokeWidth={2.5} />
+            <rect x={26} y={8} width={46} height={18} rx={3} fill="#0f172a" stroke={strokeSel} strokeWidth={strokeW} />
+            <rect x={60} y={8.5} width={6} height={17} fill="#e2e8f0" />
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+
+      case "semiconductor.bjt_npn":
+      case "semiconductor.bjt_pnp":
+        return (
+          <g>
+            {[17, 37, 57].map((lx) => (
+              <line key={lx} x1={lx} y1={36} x2={lx} y2={60} stroke="#cbd5e1" strokeWidth={2} />
+            ))}
+            <path d="M 15 36 L 15 22 A 22 18 0 0 1 59 22 L 59 36 Z" fill="#1e293b" stroke={strokeSel} strokeWidth={strokeW} />
+            <text x={37} y={28} fontSize={8.5} fontWeight="700" fill="#e2e8f0" textAnchor="middle">
+              {model.endsWith("npn") ? "NPN" : "PNP"}
+            </text>
+            <text x={17} y={51} fontSize={7} fill="#94a3b8" textAnchor="middle">E</text>
+            <text x={37} y={51} fontSize={7} fill="#94a3b8" textAnchor="middle">B</text>
+            <text x={57} y={51} fontSize={7} fill="#94a3b8" textAnchor="middle">C</text>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+
+      case "semiconductor.mosfet_n":
+      case "semiconductor.mosfet_p":
+      case "ic.lm7805":
+      case "ic.lm317":
+      case "ic.ams1117_3v3":
+        return (
+          <g>
+            {[18, 39, 60].map((lx) => (
+              <line key={lx} x1={lx} y1={42} x2={lx} y2={66} stroke="#cbd5e1" strokeWidth={2} />
+            ))}
+            <rect x={12} y={4} width={54} height={14} rx={2} fill="#94a3b8" />
+            <circle cx={39} cy={11} r={4} fill="#0f172a" />
+            <rect x={12} y={18} width={54} height={26} rx={2} fill="#1e293b" stroke={strokeSel} strokeWidth={strokeW} />
+            <text x={39} y={34} fontSize={8.5} fontWeight="700" fill="#f8fafc" textAnchor="middle">
+              {model.split(".")[1].toUpperCase()}
+            </text>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+
+      case "switch.pushbutton": {
+        const pressed = Boolean(comp.params?.pressed || comp.state?.pressed);
+        return (
+          <g>
+            <rect x={10} y={10} width={48} height={48} rx={6} fill="#cbd5e1" stroke={strokeSel} strokeWidth={strokeW} />
+            <circle
+              cx={34}
+              cy={34}
+              r={15}
+              fill={pressed ? "#ef4444" : "#1e293b"}
+              stroke="#475569"
+              strokeWidth={2}
+              style={{ cursor: "pointer" }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSwitch?.(comp.id, !pressed);
+              }}
+            />
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+      }
+
+      case "switch.spdt":
+      case "switch.slide":
+      case "switch.spst": {
+        const closed = Boolean(comp.params?.closed || comp.state?.closed);
+        return (
+          <g>
+            <rect x={8} y={8} width={geo.width - 16} height={26} rx={4} fill="#334155" stroke={strokeSel} strokeWidth={strokeW} />
+            <rect
+              x={closed ? geo.width - 34 : 14}
+              y={12}
+              width={20}
+              height={18}
+              rx={3}
+              fill={closed ? "#22c55e" : "#94a3b8"}
+              style={{ cursor: "pointer" }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSwitch?.(comp.id, !closed);
+              }}
+            />
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+      }
+
+      case "source.dc_voltage":
+      case "source.ac_voltage":
+      case "source.battery":
+      case "source.dc_current":
+        return (
+          <g>
+            <rect x={8} y={8} width={70} height={66} rx={8} fill="#1e293b" stroke={strokeSel} strokeWidth={strokeW} />
+            <rect x={8} y={8} width={70} height={18} rx={8} fill="#b45309" />
+            <text x={43} y={20} fontSize={9} fontWeight="700" fill="#fff" textAnchor="middle">
+              {comp.params?.voltage ? `${comp.params.voltage}V` : "POWER"}
+            </text>
+            <text x={26} y={56} fontSize={14} fontWeight="700" fill="#ef4444" textAnchor="middle">+</text>
+            <text x={60} y={56} fontSize={14} fontWeight="700" fill="#94a3b8" textAnchor="middle">−</text>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+
+      case "reference.ground":
+        return (
+          <g>
+            <line x1={22} y1={8} x2={22} y2={24} stroke="#94a3b8" strokeWidth={2.5} />
+            <line x1={8} y1={24} x2={36} y2={24} stroke="#e2e8f0" strokeWidth={2.5} />
+            <line x1={13} y1={30} x2={31} y2={30} stroke="#e2e8f0" strokeWidth={2.5} />
+            <line x1={18} y1={36} x2={26} y2={36} stroke="#e2e8f0" strokeWidth={2.5} />
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+
+      case "display.lcd_character": {
+        const lines = compTelemetry.lines || comp.params?.lines || ["LCD 16x2 READY", ""];
+        return (
+          <g>
+            <rect x={0} y={0} width={geo.width} height={geo.height} rx={6} fill="#15803d" stroke={strokeSel} strokeWidth={strokeW} />
+            <rect x={14} y={24} width={geo.width - 28} height={74} rx={4} fill="#0f172a" />
+            <rect x={22} y={32} width={geo.width - 44} height={58} rx={2} fill="#84cc16" />
+            <text x={30} y={56} fontFamily="monospace" fontSize={14} fontWeight="700" fill="#1a2e05">
+              {String(lines[0] || "").slice(0, 16)}
+            </text>
+            <text x={30} y={78} fontFamily="monospace" fontSize={14} fontWeight="700" fill="#1a2e05">
+              {String(lines[1] || "").slice(0, 16)}
+            </text>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+      }
+
+      case "display.oled_ssd1306":
+        return (
+          <g>
+            <rect x={0} y={0} width={geo.width} height={geo.height} rx={6} fill="#1e3a8a" stroke={strokeSel} strokeWidth={strokeW} />
+            <rect x={8} y={22} width={geo.width - 16} height={60} rx={3} fill="#020617" />
+            <text x={geo.width / 2} y={56} fontFamily="monospace" fontSize={10} fill="#38bdf8" textAnchor="middle">
+              {compTelemetry.text || "SSD1306"}
+            </text>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+
+      case "display.seven_segment": {
+        const seg = compTelemetry.segments || {};
+        const col = (k) => (seg[k] ? "#ef4444" : "#334155");
+        return (
+          <g>
+            <rect x={6} y={14} width={74} height={82} rx={5} fill="#0f172a" stroke={strokeSel} strokeWidth={strokeW} />
+            <rect x={26} y={24} width={30} height={6} rx={3} fill={col("a")} />
+            <rect x={54} y={30} width={6} height={24} rx={3} fill={col("b")} />
+            <rect x={54} y={58} width={6} height={24} rx={3} fill={col("c")} />
+            <rect x={26} y={82} width={30} height={6} rx={3} fill={col("d")} />
+            <rect x={22} y={58} width={6} height={24} rx={3} fill={col("e")} />
+            <rect x={22} y={30} width={6} height={24} rx={3} fill={col("f")} />
+            <rect x={26} y={53} width={30} height={6} rx={3} fill={col("g")} />
+            <circle cx={66} cy={85} r={3.5} fill={col("dp")} />
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+      }
+
+      case "sensor.ultrasonic_hcsr04":
+        return (
+          <g>
+            <rect x={0} y={0} width={geo.width} height={54} rx={6} fill="#1d4ed8" stroke={strokeSel} strokeWidth={strokeW} />
+            <circle cx={34} cy={27} r={19} fill="#cbd5e1" stroke="#64748b" strokeWidth={2} />
+            <circle cx={94} cy={27} r={19} fill="#cbd5e1" stroke="#64748b" strokeWidth={2} />
+            <text x={64} y={30} fontSize={7.5} fontWeight="700" fill="#fff" textAnchor="middle">HC-SR04</text>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+
+      case "actuator.buzzer":
+        return (
+          <g>
+            <circle cx={34} cy={30} r={24} fill="#111827" stroke={strokeSel} strokeWidth={strokeW} />
+            <circle cx={34} cy={30} r={7} fill="#334155" />
+            <text x={22} y={24} fontSize={9} fill="#ef4444">+</text>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+
+      case "actuator.dc_motor": {
+        const rpm = Number(compTelemetry.rpm || 0);
+        return (
+          <g>
+            <rect x={18} y={10} width={60} height={44} rx={8} fill="#64748b" stroke={strokeSel} strokeWidth={strokeW} />
+            <rect x={78} y={26} width={16} height={12} rx={2} fill="#e2e8f0" />
+            <text x={48} y={36} fontSize={9} fontWeight="700" fill="#fff" textAnchor="middle">
+              {rpm ? `${Math.round(rpm)} RPM` : "DC MOTOR"}
+            </text>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+      }
+
+      case "actuator.servo": {
+        const angle = Number(compTelemetry.angle ?? 90);
+        return (
+          <g>
+            <rect x={8} y={10} width={82} height={44} rx={5} fill="#2563eb" stroke={strokeSel} strokeWidth={strokeW} />
+            <circle cx={68} cy={32} r={13} fill="#e2e8f0" />
+            <g transform={`rotate(${angle - 90}, 68, 32)`}>
+              <rect x={65} y={12} width={6} height={24} rx={3} fill="#f8fafc" stroke="#475569" strokeWidth={0.8} />
+            </g>
+            <text x={32} y={36} fontSize={9} fontWeight="700" fill="#fff" textAnchor="middle">
+              {`${Math.round(angle)}°`}
+            </text>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+      }
+
+      default:
+        return (
+          <g>
+            <rect x={0} y={0} width={geo.width} height={geo.height} rx={6} fill="#334155" stroke={strokeSel} strokeWidth={strokeW} />
+            <text x={geo.width / 2} y={geo.height / 2 + 3} fontSize={10} fontWeight="600" fill="#f8fafc" textAnchor="middle">
+              {comp.label || comp.model_id || comp.id}
+            </text>
+            {renderPortPins(comp, geo.ports)}
+          </g>
+        );
+    }
+  };
+
+  return (
+    <div style={{ position: "relative", width: "100%", height: "100%", background: "#0f172a", overflow: "hidden", userSelect: "none" }}>
+      {/* Top Toolbar */}
+      <div
+        style={{
+          position: "absolute",
+          top: 10,
+          left: 10,
+          zIndex: 10,
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          background: "rgba(15,23,42,0.9)",
+          border: "1px solid #334155",
+          borderRadius: 8,
+          padding: "6px 10px",
+          color: "#e2e8f0",
+          fontSize: 12,
+        }}
+      >
+        <button type="button" onClick={() => zoomBy(0.85)} style={toolbarBtnStyle} title="Zoom In">+</button>
+        <button type="button" onClick={() => zoomBy(1.18)} style={toolbarBtnStyle} title="Zoom Out">−</button>
+        <button type="button" onClick={resetView} style={toolbarBtnStyle} title="Reset View">Reset</button>
+        <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+          <input type="checkbox" checked={snapToGrid} onChange={(e) => setSnapToGrid(e.target.checked)} />
+          Snap
+        </label>
+        {!readOnly && (
+          <>
+            <span style={{ color: "#475569" }}>|</span>
+            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+              {WIRE_PALETTE.map((c) => (
+                <button
+                  key={c.hex}
+                  type="button"
+                  title={c.name}
+                  onClick={() => setActiveWireColor(c.hex)}
+                  style={{
+                    width: 16,
+                    height: 16,
+                    borderRadius: "50%",
+                    background: c.hex,
+                    border: activeWireColor === c.hex ? "2px solid #38bdf8" : "1px solid #64748b",
+                    cursor: "pointer",
+                    padding: 0,
+                  }}
+                />
+              ))}
+            </div>
+            {selectedId && (
+              <>
+                <span style={{ color: "#475569" }}>|</span>
+                <button type="button" onClick={() => rotateSelected(90)} style={toolbarBtnStyle} title="Rotate 90° (R)">
+                  Rotate
+                </button>
+              </>
+            )}
+            {(selectedId || selectedWireId) && (
+              <button
+                type="button"
+                onClick={deleteSelected}
+                style={{ ...toolbarBtnStyle, background: "#7f1d1d", borderColor: "#ef4444" }}
+                title="Delete (Del)"
+              >
+                Delete
+              </button>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Main SVG Workspace */}
+      <svg
+        ref={svgRef}
+        width="100%"
+        height="100%"
+        viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`}
+        onMouseDown={handleSvgMouseDown}
+        onMouseMove={handleSvgMouseMove}
+        onMouseUp={handleSvgMouseUp}
+        onMouseLeave={handleSvgMouseUp}
+        onWheel={handleWheel}
+        style={{ display: "block", cursor: panState ? "grabbing" : wireDraft ? "crosshair" : "default" }}
+      >
+        <defs>
+          <pattern id="tc-grid-pattern" width="20" height="20" patternUnits="userSpaceOnUse">
+            <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#1e293b" strokeWidth="0.8" />
+          </pattern>
+        </defs>
+
+        <rect
+          data-canvas-bg="true"
+          x={viewBox.x - 2000}
+          y={viewBox.y - 2000}
+          width={viewBox.w + 4000}
+          height={viewBox.h + 4000}
+          fill="url(#tc-grid-pattern)"
+        />
+
+        {/* Render Breadboards first (underneath placed parts) */}
+        {components
+          .filter((c) => resolveModelId(c.model_id || c.type) === "physical.breadboard_830")
+          .map((comp) => {
+            const geo = getComponentGeometry(comp);
+            const x = Number(comp.x ?? comp.position?.x ?? 0);
+            const y = Number(comp.y ?? comp.position?.y ?? 0);
+            const rot = Number(comp.rotation ?? 0);
+            return (
+              <g
+                key={comp.id}
+                transform={`translate(${x}, ${y}) rotate(${rot}, ${geo.width / 2}, ${geo.height / 2})`}
+                onMouseDown={(e) => startComponentDrag(e, comp)}
+              >
+                {renderComponentBody(comp, geo)}
+              </g>
+            );
+          })}
+
+        {/* Render Non-Breadboard Components */}
+        {components
+          .filter((c) => resolveModelId(c.model_id || c.type) !== "physical.breadboard_830")
+          .map((comp) => {
+            const geo = getComponentGeometry(comp);
+            const x = Number(comp.x ?? comp.position?.x ?? 0);
+            const y = Number(comp.y ?? comp.position?.y ?? 0);
+            const rot = Number(comp.rotation ?? 0);
+            return (
+              <g
+                key={comp.id}
+                transform={`translate(${x}, ${y}) rotate(${rot}, ${geo.width / 2}, ${geo.height / 2})`}
+                onMouseDown={(e) => startComponentDrag(e, comp)}
+                style={{ cursor: readOnly ? "default" : "grab" }}
+              >
+                {renderComponentBody(comp, geo)}
+              </g>
+            );
+          })}
+
+        {/* Render Wires */}
+        {wires.map((wire) => {
+          const p1 = resolveEndpointWorldPosition(wire.from, componentMap);
+          const p2 = resolveEndpointWorldPosition(wire.to, componentMap);
+          if (!p1 || !p2) return null;
+          const isSelected = selectedWireId === wire.id;
+          const d = buildWirePath(p1, p2);
+          return (
+            <g
+              key={wire.id}
+              style={{ cursor: "pointer" }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectWire?.(wire.id);
+                onSelectComponent?.(null);
+              }}
+            >
+              {/* Wide invisible hit target */}
+              <path d={d} fill="none" stroke="transparent" strokeWidth={12} />
+              {/* Selection glow */}
+              {isSelected && <path d={d} fill="none" stroke="#38bdf8" strokeWidth={7} strokeLinecap="round" opacity={0.6} />}
+              {/* Wire body */}
+              <path
+                d={d}
+                fill="none"
+                stroke={wire.color || "#22c55e"}
+                strokeWidth={3.4}
+                strokeLinecap="round"
+              />
+              <circle cx={p1.x} cy={p1.y} r={3.2} fill={wire.color || "#22c55e"} stroke="#0f172a" strokeWidth={1} />
+              <circle cx={p2.x} cy={p2.y} r={3.2} fill={wire.color || "#22c55e"} stroke="#0f172a" strokeWidth={1} />
+            </g>
+          );
+        })}
+
+        {/* Active Wire Draft */}
+        {wireDraft && (
+          <path
+            d={buildWirePath({ x: wireDraft.startX, y: wireDraft.startY }, { x: wireDraft.x, y: wireDraft.y })}
+            fill="none"
+            stroke={activeWireColor}
+            strokeWidth={3}
+            strokeDasharray="6 4"
+            strokeLinecap="round"
+            pointerEvents="none"
+          />
+        )}
+
+        {/* Hovered Pin / Hole Tooltip */}
+        {hoveredPort && (
+          <g transform={`translate(${hoveredPort.x + 10}, ${hoveredPort.y - 24})`} pointerEvents="none">
+            <rect x={0} y={0} width={Math.max(64, hoveredPort.label.length * 7 + 14)} height={20} rx={4} fill="#020617" stroke="#38bdf8" strokeWidth={0.8} />
+            <text x={7} y={13} fontSize={10} fontWeight="600" fill="#f8fafc">
+              {hoveredPort.label}
+            </text>
+          </g>
+        )}
+      </svg>
+    </div>
+  );
+}
+
+const toolbarBtnStyle = {
+  background: "#1e293b",
+  color: "#f8fafc",
+  border: "1px solid #475569",
+  borderRadius: 5,
+  padding: "3px 8px",
+  fontSize: 12,
+  cursor: "pointer",
+};

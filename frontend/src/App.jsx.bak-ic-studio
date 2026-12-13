@@ -1,0 +1,2107 @@
+import { getVisualSpec, getVisualHitbox, getMergedComponentPorts, getVisualTerminalPositions, resolveBackendPortId, TinkercadComponentSprite } from "./tinkercad2d.jsx";
+import { useEffect, useMemo, useState } from "react";
+
+const LIBRARY_GROUPS = [
+  { id: "power", label: "Power & References", raw: ["source", "reference"] },
+  { id: "passives", label: "Passives", raw: ["passive"] },
+  { id: "semiconductors", label: "Semiconductors & ICs", raw: ["semiconductor", "analog", "ic"] },
+  { id: "switches_sensors", label: "Switches & Sensors", raw: ["switch", "sensor"] },
+  { id: "mcu", label: "Microcontrollers", raw: ["mcu"] },
+  { id: "actuators", label: "Actuators & Motors", raw: ["actuator", "audio"] },
+  { id: "robotics", label: "Robotics & Vehicles", raw: ["robotics"] },
+  { id: "mechanical", label: "Mechanical & Drivetrain", raw: ["mechanical"] },
+  { id: "digital_io", label: "Displays, Digital & I/O", raw: ["display", "digital", "interface", "communication", "memory", "rf"] },
+  { id: "boards", label: "Prototyping Boards", raw: ["physical"] },
+];
+
+function getLibraryGroup(model) {
+  const cat = (model?.category || "").toLowerCase();
+  const found = LIBRARY_GROUPS.find((g) => g.raw.includes(cat));
+  return found || { id: "other", label: "Other Elements", raw: [cat] };
+}
+
+const API = "http://127.0.0.1:8000";
+const SVG_W = 1200;
+const SVG_H = 720;
+
+async function api(path, options = {}) {
+  let finalOptions = options;
+  if (options?.body && typeof options.body === "string") {
+    try {
+      const parsed = JSON.parse(options.body);
+      const expObj = parsed?.experiment || (parsed?.components && parsed?.connections ? parsed : null);
+      if (expObj?.components && expObj?.connections) {
+        const compLookup = new Map(expObj.components.map((c) => [c.id, c]));
+        expObj.connections = expObj.connections.map((conn) => ({
+          ...conn,
+          endpoints: (conn.endpoints || []).map((ep) => {
+            if (!ep?.component_id || !ep?.port_id) return ep;
+            const comp = compLookup.get(ep.component_id);
+            if (!comp) return ep;
+            return {
+              ...ep,
+              port_id: resolveBackendPortId(comp.model_id, ep.port_id, comp.ports || []),
+            };
+          }),
+        }));
+        finalOptions = { ...options, body: JSON.stringify(parsed) };
+      }
+    } catch (_) {}
+  }
+  const response = await fetch(API + path, {
+    ...finalOptions,
+    headers: {
+      "Content-Type": "application/json",
+      ...finalOptions.headers,
+    },
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(
+      typeof data.detail === "string"
+        ? data.detail
+        : JSON.stringify(data.detail)
+    );
+  }
+  return data;
+}
+
+const DEFAULTS = {
+  "passive.resistor": { resistance: 1000 },
+  "passive.capacitor": { capacitance: 1e-6 },
+  "passive.ceramic_capacitor": { capacitance: 1e-7 },
+  "actuator.dc_motor": { resistance: 12, inductance: 0.002 },
+  "audio.buzzer": { resistance: 100 },
+  "passive.inductor": { inductance: 0.01 },
+  "source.voltage_ideal": { voltage: 5 },
+  "source.current_ideal": { current: 0.001 },
+  "semiconductor.diode": {
+    saturation_current: 1e-14,
+    emission_coefficient: 1,
+  },
+  "semiconductor.led": {
+    saturation_current: 1e-20,
+    emission_coefficient: 2,
+  },
+  "semiconductor.bjt_npn": {
+    saturation_current: 1e-16,
+    forward_beta: 100,
+    early_voltage: 100,
+  },
+  "passive.potentiometer": {
+    resistance: 10000,
+    position: 0.5,
+  },
+};
+
+const PREFIX = {
+  "passive.resistor": "R",
+  "passive.capacitor": "C",
+  "passive.ceramic_capacitor": "C",
+  "actuator.dc_motor": "M",
+  "audio.buzzer": "BZ",
+  "passive.inductor": "L",
+  "source.voltage_ideal": "V",
+  "source.current_ideal": "I",
+  "semiconductor.diode": "D",
+  "semiconductor.led": "LED",
+  "semiconductor.bjt_npn": "Q",
+  "passive.potentiometer": "POT",
+  "switch.push_button_no": "SW",
+  "reference.electrical_ground": "G",
+};
+
+const BREADBOARD_ID = "physical.breadboard_830";
+
+function breadboardHoleGroup(holeId) {
+  const id = String(holeId || "").toUpperCase();
+  const terminal = id.match(/^([A-J])(\d{1,2})$/);
+  if (terminal) {
+    const row = Number(terminal[2]);
+    return row >= 1 && row <= 63
+      ? `terminal:${row}:${"ABCDE".includes(terminal[1]) ? "left" : "right"}`
+      : null;
+  }
+  const rail = id.match(/^P([1-4])-(\d{1,2})$/);
+  if (rail) {
+    const position = Number(rail[2]);
+    return position >= 1 && position <= 50
+      ? `rail:P${rail[1]}:${position <= 25 ? "upper" : "lower"}`
+      : null;
+  }
+  return null;
+}
+
+function breadboardHolePosition(holeId) {
+  const id = String(holeId || "").toUpperCase();
+  const terminal = id.match(/^([A-J])(\d{1,2})$/);
+  if (terminal) {
+    const col = Number(terminal[2]);
+    if (col < 1 || col > 63) return null;
+    const rowIndex = "ABCDEFGHIJ".indexOf(terminal[1]);
+    const y = rowIndex < 5 ? 112 + rowIndex * 22 : 278 + (rowIndex - 5) * 22;
+    return { x: 105 + (col - 1) * 10.1, y };
+  }
+  const rail = id.match(/^P([1-4])-(\d{1,2})$/);
+  if (rail) {
+    const position = Number(rail[2]);
+    if (position < 1 || position > 50) return null;
+    const railIndex = Number(rail[1]) - 1;
+    const y = [48, 78, 392, 422][railIndex];
+    return { x: 171 + (position - 1) * 11.4, y };
+  }
+  return null;
+}
+
+function endpointLabel(endpoint) {
+  if (endpoint?.kind === "breadboard_hole") {
+    return `${endpoint.breadboard_id}.${String(endpoint.hole_id || "").toUpperCase()}`;
+  }
+  return `${endpoint?.component_id || "?"}.${endpoint?.port_id || "?"}`;
+}
+
+function endpointRef(endpoint, componentMap) {
+  if (endpoint?.kind === "breadboard_hole") {
+    const group = breadboardHoleGroup(endpoint.hole_id);
+    return group ? `breadboard:${endpoint.breadboard_id}:${group}` : null;
+  }
+  if (endpoint?.kind === "port") {
+    const component = componentMap.get(endpoint.component_id);
+    return component?.ports?.some((port) => port.id === endpoint.port_id)
+      ? `port:${endpoint.component_id}:${endpoint.port_id}`
+      : null;
+  }
+  return null;
+}
+
+function makeEmptyExperiment() {
+  return {
+    schema_version: "1.0",
+    id: `experiment-${Date.now()}`,
+    name: "Untitled experiment",
+    description: "",
+    components: [],
+    connections: [],
+    environment: { parameters: {} },
+    analyses: [{ type: "dc_operating_point", settings: {} }],
+    probes: [],
+    metadata: {},
+  };
+}
+
+function formatValue(value) {
+  if (!Number.isFinite(Number(value))) return String(value);
+  return Number(value).toPrecision(6);
+}
+
+function deriveConnectionNodes(experiment) {
+  const parent = new Map();
+  const add = (value) => { if (!parent.has(value)) parent.set(value, value); };
+  const find = (value) => {
+    add(value);
+    if (parent.get(value) !== value) parent.set(value, find(parent.get(value)));
+    return parent.get(value);
+  };
+  const union = (a, b) => {
+    if (a && b && find(a) !== find(b)) parent.set(find(b), find(a));
+  };
+  const componentMap = new Map(experiment.components.map((item) => [item.id, item]));
+  const grounds = [];
+  for (const component of experiment.components) {
+    for (const port of component.ports || []) {
+      const ref = `port:${component.id}:${port.id}`;
+      add(ref);
+      if (port.properties?.reference || component.model_id === "reference.electrical_ground") grounds.push(ref);
+    }
+  }
+  for (const connection of experiment.connections) {
+    const refs = (connection.endpoints || [])
+      .map((endpoint) => endpointRef(endpoint, componentMap))
+      .filter(Boolean);
+    refs.forEach(add);
+    for (const ref of refs.slice(1)) union(refs[0], ref);
+  }
+  for (const ref of grounds.slice(1)) union(grounds[0], ref);
+  const roots = [...new Set([...parent.keys()].map(find))].sort();
+  const names = new Map();
+  let next = 1;
+  for (const root of roots) {
+    names.set(root, grounds.length && find(root) === find(grounds[0]) ? "0" : `n${next++}`);
+  }
+  return experiment.connections.map((connection) => {
+    const first = connection.endpoints?.[0];
+    const ref = first ? endpointRef(first, componentMap) : null;
+    return ref ? names.get(find(ref)) : null;
+  });
+}
+
+
+// Photo assets are square 356x356 sprites.
+// Port coordinates refer to the visible metal leads in those sprites.
+const PHOTO_COMPONENTS = {
+  "passive.resistor": {
+    file: "resistor",
+    points: [[12, 242], [340, 75]],
+  },
+  "semiconductor.led": {
+    file: "led",
+    points: [[116, 307], [164, 318]],
+  },
+  "semiconductor.bjt_npn": {
+    file: "npn-transistor",
+    pointsById: {
+      collector: [116, 320],
+      base: [164, 320],
+      emitter: [210, 320],
+    },
+  },
+  "semiconductor.bjt_pnp": {
+    file: "npn-transistor",
+    pointsById: {
+      collector: [116, 320],
+      base: [164, 320],
+      emitter: [210, 320],
+    },
+  },
+  "semiconductor.diode": {
+    file: "diode",
+    points: [[12, 242], [340, 75]],
+  },
+  "semiconductor.zener_diode": {
+    file: "diode",
+    points: [[12, 242], [340, 75]],
+  },
+  "passive.potentiometer": {
+    file: "potentiometer",
+    points: [[112, 320], [176, 320], [242, 320]],
+  },
+  "switch.push_button_no": {
+    file: "pushbutton",
+    points: [[105, 320], [260, 320]],
+  },
+  "passive.capacitor": {
+    file: "electrolytic-capacitor",
+    points: [[110, 320], [215, 320]],
+  },
+  "passive.ceramic_capacitor": {
+    file: "ceramic-capacitor",
+    points: [[145, 320], [210, 320]],
+  },
+  "actuator.dc_motor": {
+    file: "dc-motor",
+    points: [[270, 130], [315, 190]],
+  },
+  "audio.buzzer": {
+    file: "buzzer",
+    points: [[145, 320], [210, 320]],
+  },
+  "switch.slide": {
+    file: "slide-switch",
+    points: [[145, 320], [205, 320], [265, 320]],
+  },
+};
+
+function componentSize(component) {
+  if (component.model_id === BREADBOARD_ID) {
+    return { width: 840, height: 470 };
+  }
+
+  const visualSpec = getVisualSpec(component.model_id);
+  if (visualSpec) {
+    return visualSpec.size;
+  }
+
+  if (PHOTO_COMPONENTS[component.model_id]) {
+    return { width: 150, height: 150 };
+  }
+
+  const count = component.ports?.length || 2;
+  if (count <= 2) return { width: 150, height: 100 };
+
+  return {
+    width: 190,
+    height: Math.max(120, 65 + count * 22),
+  };
+}
+
+function terminalPositions(component, modelObj = null) {
+  const model = component.model_id || "";
+  const visualPositions = getVisualTerminalPositions(component, modelObj);
+  if (visualPositions) {
+    return visualPositions;
+  }
+
+  const ports = getMergedComponentPorts(component, model);
+  const { width, height } = componentSize(component);
+  const photo = PHOTO_COMPONENTS[model];
+
+  if (photo) {
+    return ports.map((port, index) => {
+      const raw = photo.pointsById?.[port.id] || photo.points?.[index];
+
+      if (raw) {
+        return {
+          x: (raw[0] / 356) * width,
+          y: (raw[1] / 356) * height,
+        };
+      }
+
+      return {
+        x: width / 2,
+        y: height,
+      };
+    });
+  }
+
+  if (model === "reference.electrical_ground") {
+    return [{ x: width / 2, y: 38 }];
+  }
+
+  if (
+    model === "semiconductor.bjt_npn" ||
+    model === "semiconductor.bjt_pnp"
+  ) {
+    return ports.map((port) => {
+      if (port.id === "base") return { x: 0, y: height / 2 };
+      if (port.id === "collector") return { x: width, y: 25 };
+      return { x: width, y: height - 25 };
+    });
+  }
+
+  if (model.includes("mosfet")) {
+    return ports.map((port) => {
+      if (port.id === "gate") return { x: 0, y: height / 2 };
+      if (port.id === "drain") return { x: width / 2, y: 0 };
+      return { x: width / 2, y: height };
+    });
+  }
+
+  if (model === "semiconductor.opamp_ideal") {
+    return ports.map((port) => {
+      if (port.id === "output") return { x: width, y: height / 2 };
+      if (port.id === "positive_supply") return { x: width / 2, y: 0 };
+      if (port.id === "negative_supply") return { x: width / 2, y: height };
+      if (port.id === "non_inverting") return { x: 0, y: height / 2 - 20 };
+      return { x: 0, y: height / 2 + 20 };
+    });
+  }
+
+  if (ports.length === 1) {
+    return [{ x: width / 2, y: height - 10 }];
+  }
+
+  if (ports.length === 2) {
+    return [
+      { x: 0, y: height / 2 },
+      { x: width, y: height / 2 },
+    ];
+  }
+
+  const leftCount = Math.ceil(ports.length / 2);
+  return ports.map((_, index) => {
+    if (index < leftCount) {
+      return {
+        x: 0,
+        y: ((index + 1) * height) / (leftCount + 1),
+      };
+    }
+
+    const rightIndex = index - leftCount;
+    const rightCount = ports.length - leftCount;
+
+    return {
+      x: width,
+      y: ((rightIndex + 1) * height) / (rightCount + 1),
+    };
+  });
+}
+
+function absolutePort(component, portId) {
+  const ports = getMergedComponentPorts(component);
+  const index = ports.findIndex((p) => p.id === portId);
+  if (index < 0) return null;
+
+  const point = terminalPositions(component)[index];
+  if (!point) return null;
+
+  return {
+    x: (component.position?.x ?? 100) + point.x,
+    y: (component.position?.y ?? 100) + point.y,
+  };
+}
+
+function wirePath(points) {
+  if (points.length < 2) return "";
+  if (points.length === 2) {
+    const [a, b] = points;
+    const midX = Math.round((a.x + b.x) / 2);
+    return `M ${a.x} ${a.y} H ${midX} V ${b.y} H ${b.x}`;
+  }
+
+  const origin = points[0];
+  return points.slice(1).map((point) => {
+    const midX = Math.round((origin.x + point.x) / 2);
+    return `M ${origin.x} ${origin.y} H ${midX} V ${point.y} H ${point.x}`;
+  }).join(" ");
+}
+
+function BreadboardDrawing({ component, active, pendingEndpoint, onHole }) {
+  const holes = [];
+  for (const row of "ABCDEFGHIJ") {
+    for (let column = 1; column <= 63; column++) {
+      const holeId = `${row}${column}`;
+      holes.push({ holeId, ...breadboardHolePosition(holeId) });
+    }
+  }
+  for (let rail = 1; rail <= 4; rail++) {
+    for (let position = 1; position <= 50; position++) {
+      const holeId = `P${rail}-${position}`;
+      holes.push({ holeId, ...breadboardHolePosition(holeId) });
+    }
+  }
+  return (
+    <g className={`breadboard ${active ? "breadboard-active" : ""}`}>
+      <rect x="0" y="0" width="840" height="470" rx="20" className="breadboard-body" />
+      <rect x="20" y="18" width="800" height="434" rx="13" className="breadboard-inset" />
+      <text x="420" y="15" textAnchor="middle" className="breadboard-brand">830 POINT SOLDERLESS BREADBOARD</text>
+      <rect x="72" y="91" width="670" height="145" rx="8" className="breadboard-terminal-field" />
+      <rect x="72" y="257" width="670" height="145" rx="8" className="breadboard-terminal-field" />
+      <rect x="72" y="239" width="650" height="16" rx="4" className="breadboard-gap" />
+      {[48, 78, 392, 422].map((y, index) => (
+        <g key={index}>
+          <line x1="155" x2="441" y1={y} y2={y}
+            className={index % 2 === 0 ? "breadboard-rail-positive" : "breadboard-rail-negative"} />
+          <line x1="460" x2="740" y1={y} y2={y}
+            className={index % 2 === 0 ? "breadboard-rail-positive" : "breadboard-rail-negative"} />
+          <text x="40" y={y + 4} className="breadboard-rail-mark">{index % 2 === 0 ? "+" : "−"}</text>
+        </g>
+      ))}
+      {Array.from({ length: 13 }, (_, i) => (
+        <text key={i} x={105 + (i * 5) * 10.1} y="100" textAnchor="middle" className="breadboard-number">{i * 5 + 1}</text>
+      ))}
+      {Array.from({ length: 13 }, (_, i) => (
+        <text key={i} x={105 + (i * 5) * 10.1} y="380" textAnchor="middle" className="breadboard-number">{i * 5 + 1}</text>
+      ))}
+      {"ABCDEFGHIJ".split("").map((letter, index) => (
+        <text key={letter} x="83"
+          y={(index < 5 ? 112 + index * 22 : 278 + (index - 5) * 22) + 4}
+          textAnchor="middle" className="breadboard-letter">{letter}</text>
+      ))}
+      {holes.map(({ holeId, x, y }) => {
+        const pending = pendingEndpoint?.kind === "breadboard_hole" &&
+          pendingEndpoint.breadboard_id === component.id && pendingEndpoint.hole_id === holeId;
+        return (
+          <g key={holeId} className="breadboard-hole"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => { event.stopPropagation(); onHole(component.id, holeId); }}>
+            <circle cx={x} cy={y} r="4.8" className="breadboard-hole-hit" />
+            <circle cx={x} cy={y} r={pending ? 4.1 : 2.8}
+              className={pending ? "breadboard-hole-core pending-hole" : "breadboard-hole-core"} />
+            <title>{`${component.id}.${holeId} · ${breadboardHoleGroup(holeId)}`}</title>
+          </g>
+        );
+      })}
+      <text x="420" y="448" textAnchor="middle" className="breadboard-brand">ISOLATED TERMINAL STRIPS · SPLIT POWER RAILS</text>
+    </g>
+  );
+}
+
+function SymbolDrawing({ component, model, active, simState, mcuTelemetry, isSimulating, onInteractiveAction }) {
+  const { width, height } = componentSize(component);
+  const cx = width / 2;
+  const cy = height / 2;
+  const stroke = active ? "#8fc1ff" : "#c4d3e5";
+  const common = {
+    fill: "none",
+    stroke,
+    strokeWidth: 2.4,
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+  };
+
+  const id = component.model_id || "";
+
+  if (getVisualSpec(id)) {
+    return (
+      <TinkercadComponentSprite
+        component={component}
+        active={active}
+        simState={simState}
+        mcuTelemetry={mcuTelemetry}
+        isSimulating={isSimulating}
+        onInteractiveAction={onInteractiveAction}
+      />
+    );
+  }
+
+  const photo = PHOTO_COMPONENTS[id];
+  if (photo) {
+    return (
+      <g className="photo-component">
+        <image
+          href={`/components/${photo.file}.png`}
+          x="0"
+          y="0"
+          width={width}
+          height={height}
+          preserveAspectRatio="xMidYMid meet"
+          className="component-photo-image"
+        />
+      </g>
+    );
+  }
+
+  let symbol;
+
+  if (id === "passive.resistor") {
+    symbol = (
+      <path {...common}
+        d={`M 0 ${cy} H 38 l 10 -13 14 26 14 -26 14 26 14 -26 14 13 H ${width}`}
+      />
+    );
+  } else if (id === "passive.potentiometer") {
+    symbol = (
+      <g {...common}>
+        <path d={`M 0 ${cy} H 38 l 10 -13 14 26 14 -26 14 26 14 -26 14 13 H ${width}`} />
+        <path d={`M ${cx} 0 V ${cy - 20} M ${cx - 8} ${cy - 29} L ${cx} ${cy - 20} L ${cx + 8} ${cy - 29}`} />
+      </g>
+    );
+  } else if (id === "switch.push_button_no") {
+    symbol = (
+      <g {...common}>
+        <path d={`M 0 ${cy} H 48 M 102 ${cy} H ${width}`} />
+        <path d={`M 48 ${cy - 13} V ${cy + 13} M 102 ${cy - 13} V ${cy + 13}`} />
+        <path d={`M 48 ${cy - 13} L 91 ${cy - 34}`} />
+        <path d={`M ${cx} ${cy - 34} V ${cy - 47} M ${cx - 13} ${cy - 47} H ${cx + 13}`} />
+      </g>
+    );
+  } else if (id === "passive.capacitor") {
+    symbol = (
+      <g {...common}>
+        <path d={`M 0 ${cy} H ${cx - 9} M ${cx + 9} ${cy} H ${width}`} />
+        <path d={`M ${cx - 9} ${cy - 27} V ${cy + 27} M ${cx + 9} ${cy - 27} V ${cy + 27}`} />
+      </g>
+    );
+  } else if (id === "passive.inductor") {
+    symbol = (
+      <g {...common}>
+        <path d={`M 0 ${cy} H 35 M ${width - 35} ${cy} H ${width}`} />
+        <path d={`M 35 ${cy} a 10 10 0 0 1 20 0 a 10 10 0 0 1 20 0 a 10 10 0 0 1 20 0 a 10 10 0 0 1 20 0 a 10 10 0 0 1 20 0`} />
+      </g>
+    );
+  } else if (id === "source.voltage_ideal") {
+    symbol = (
+      <g {...common}>
+        <path d={`M 0 ${cy} H ${cx - 28} M ${cx + 28} ${cy} H ${width}`} />
+        <circle cx={cx} cy={cy} r="28" />
+        <path d={`M ${cx} ${cy - 13} V ${cy - 3} M ${cx - 5} ${cy - 8} H ${cx + 5} M ${cx - 5} ${cy + 10} H ${cx + 5}`} />
+      </g>
+    );
+  } else if (id === "source.current_ideal") {
+    symbol = (
+      <g {...common}>
+        <path d={`M 0 ${cy} H ${cx - 28} M ${cx + 28} ${cy} H ${width}`} />
+        <circle cx={cx} cy={cy} r="28" />
+        <path d={`M ${cx} ${cy + 14} V ${cy - 13} M ${cx - 8} ${cy - 5} L ${cx} ${cy - 14} L ${cx + 8} ${cy - 5}`} />
+      </g>
+    );
+  } else if (id === "semiconductor.led") {
+    symbol = (
+      <g {...common}>
+        <path d={`M 0 ${cy} H ${cx - 22} M ${cx + 22} ${cy} H ${width}`} />
+        <path d={`M ${cx - 22} ${cy - 23} L ${cx + 10} ${cy} L ${cx - 22} ${cy + 23} Z`} />
+        <path d={`M ${cx + 12} ${cy - 25} V ${cy + 25}`} />
+        <path d={`M ${cx + 8} ${cy - 34} l 18 -18 m -9 0 h 9 v 9`} />
+        <path d={`M ${cx + 22} ${cy - 23} l 18 -18 m -9 0 h 9 v 9`} />
+      </g>
+    );
+  } else if (
+    id === "semiconductor.diode" ||
+    id === "semiconductor.zener_diode"
+  ) {
+    symbol = (
+      <g {...common}>
+        <path d={`M 0 ${cy} H ${cx - 22} M ${cx + 22} ${cy} H ${width}`} />
+        <path d={`M ${cx - 22} ${cy - 23} L ${cx + 10} ${cy} L ${cx - 22} ${cy + 23} Z`} />
+        <path d={`M ${cx + 12} ${cy - 25} V ${cy + 25}`} />
+      </g>
+    );
+  } else if (id === "reference.electrical_ground") {
+    symbol = (
+      <g {...common}>
+        <path d={`M ${cx} 0 V 36 M ${cx - 24} 36 H ${cx + 24} M ${cx - 16} 45 H ${cx + 16} M ${cx - 8} 54 H ${cx + 8}`} />
+      </g>
+    );
+  } else if (id.startsWith("mechanical.spring")) {
+    symbol = (
+      <path {...common}
+        d={`M 0 ${cy} H 25 l 12 -15 18 30 18 -30 18 30 18 -30 18 15 H ${width}`}
+      />
+    );
+  } else if (id.startsWith("mechanical.damper")) {
+    symbol = (
+      <g {...common}>
+        <path d={`M 0 ${cy} H 48 M 48 ${cy - 24} V ${cy + 24} M 48 ${cy - 24} H 95 M 95 ${cy - 24} V ${cy + 24} M 95 ${cy} H ${width}`} />
+      </g>
+    );
+  } else if (id.includes("bjt_")) {
+    symbol = (
+      <g {...common}>
+        <circle cx={cx + 8} cy={cy} r="31" />
+        <path d={`M ${cx - 34} ${cy} H ${cx - 8} M ${cx - 8} ${cy - 25} V ${cy + 25} M ${cx - 8} ${cy - 16} L ${cx + 28} ${cy - 34} M ${cx - 8} ${cy + 16} L ${cx + 28} ${cy + 34}`} />
+        <path d={`M ${cx + 18} ${cy + 26} l 10 8 -2 -13`} />
+      </g>
+    );
+  } else if (id.includes("mosfet")) {
+    symbol = (
+      <g {...common}>
+        <path d={`M ${cx - 12} ${cy - 28} V ${cy + 28} M ${cx + 12} ${cy - 28} V ${cy + 28} M ${cx + 12} ${cy - 20} L ${cx + 35} ${cy - 20} V 0 M ${cx + 12} ${cy + 20} L ${cx + 35} ${cy + 20} V ${height} M 0 ${cy} H ${cx - 12}`} />
+      </g>
+    );
+  } else if (id === "semiconductor.opamp_ideal") {
+    symbol = (
+      <g {...common}>
+        <path d={`M 25 20 L ${width - 25} ${cy} L 25 ${height - 20} Z`} />
+        <path d={`M 0 ${cy - 20} H 25 M 0 ${cy + 20} H 25 M ${width - 25} ${cy} H ${width}`} />
+        <text x="38" y={cy - 13} fill={stroke} stroke="none" fontSize="14">+</text>
+        <text x="38" y={cy + 27} fill={stroke} stroke="none" fontSize="14">−</text>
+      </g>
+    );
+  } else {
+    symbol = (
+      <g>
+        <rect x="35" y="18" width={width - 70} height={height - 36}
+          rx="7" fill="#1a2b40" stroke={stroke} strokeWidth="2" />
+        <text x={cx} y={cy + 5} textAnchor="middle" fill={stroke}
+          fontSize="13" fontWeight="700">
+          {(model?.name || component.name || "COMPONENT").slice(0, 13)}
+        </text>
+      </g>
+    );
+  }
+
+  return (
+    <g>
+      {symbol}
+    </g>
+  );
+}
+
+function WaveformChart({ series }) {
+  if (!series || !series.x || series.x.length < 2) return null;
+  const W = 520, H = 180, PAD = 28;
+  const xs = series.x;
+  const ys = series.y;
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const rawMinY = Math.min(...ys), rawMaxY = Math.max(...ys);
+  const padY = rawMaxY === rawMinY ? 1 : (rawMaxY - rawMinY) * 0.1;
+  const minY = rawMinY - padY, maxY = rawMaxY + padY;
+
+  const points = xs.map((x, i) => {
+    const px = PAD + ((x - minX) / (maxX - minX || 1)) * (W - PAD * 2);
+    const py = H - PAD - ((ys[i] - minY) / (maxY - minY || 1)) * (H - PAD * 2);
+    return `${px.toFixed(1)},${py.toFixed(1)}`;
+  }).join(" ");
+
+  return (
+    <div style={{ marginTop: "12px", background: "#0d1623", border: "1px solid #26384f", borderRadius: "8px", padding: "10px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "#9fb3c8", marginBottom: "6px" }}>
+        <strong>{series.name} ({series.unit})</strong>
+        <span>{minY.toFixed(2)}V to {maxY.toFixed(2)}V · {xs.length} samples</span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "160px", display: "block" }}>
+        <line x1={PAD} y1={PAD} x2={PAD} y2={H - PAD} stroke="#33465d" strokeWidth="1" />
+        <line x1={PAD} y1={H - PAD} x2={W - PAD} y2={H - PAD} stroke="#33465d" strokeWidth="1" />
+        <polyline fill="none" stroke="#4da3ff" strokeWidth="2.2" points={points} />
+        <text x={PAD} y={H - 8} fill="#7f95ad" fontSize="10">{minX.toFixed(4)}s</text>
+        <text x={W - PAD} y={H - 8} textAnchor="end" fill="#7f95ad" fontSize="10">{maxX.toFixed(4)}s</text>
+      </svg>
+    </div>
+  );
+}
+
+const MCU_DEMO_SKETCHES = {
+  "Arduino Blink + Serial": `void setup() {
+  Serial.begin(9600);
+  pinMode(13, OUTPUT);
+}
+
+void loop() {
+  digitalWrite(13, HIGH);
+  Serial.println("LED ON at " + String(millis()) + " ms");
+  delay(2);
+  digitalWrite(13, LOW);
+  Serial.println("LED OFF at " + String(millis()) + " ms");
+  delay(2);
+}`,
+  "Arduino PWM Fade (for-loop)": `void setup() {
+  Serial.begin(9600);
+  pinMode(9, OUTPUT);
+}
+
+void loop() {
+  for (int duty = 64; duty <= 255; duty += 64) {
+    analogWrite(9, duty);
+    Serial.println("PWM duty = " + String(duty));
+    delay(2);
+  }
+}`,
+  "Button INPUT_PULLUP -> LED": `void setup() {
+  Serial.begin(9600);
+  pinMode(2, INPUT_PULLUP);
+  pinMode(13, OUTPUT);
+}
+
+void loop() {
+  int btn = digitalRead(2);
+  if (btn == LOW) {
+    digitalWrite(13, HIGH);
+    Serial.println("Button PRESSED -> D13 HIGH");
+  } else {
+    digitalWrite(13, LOW);
+    Serial.println("Button RELEASED -> D13 LOW");
+  }
+  delay(5);
+}`,
+  "ADC Potentiometer Reader (A0)": `void setup() {
+  Serial.begin(9600);
+  pinMode(13, OUTPUT);
+}
+
+void loop() {
+  int sensor = analogRead(A0);
+  Serial.println("ADC A0 = " + String(sensor));
+  if (sensor > 512) {
+    digitalWrite(13, HIGH);
+  } else {
+    digitalWrite(13, LOW);
+  }
+  delay(5);
+}`,
+  "Servo Sweep (0° -> 90° -> 180°)": `#include <Servo.h>
+
+Servo myServo;
+
+void setup() {
+  Serial.begin(9600);
+  myServo.attach(9);
+  myServo.write(135);
+  Serial.println("Servo target = " + String(myServo.read()) + " deg");
+}
+
+void loop() {
+  delay(20);
+}`,
+  "I2C OLED + MPU6050 Sensor (Wire.h)": `#include <Wire.h>
+
+void setup() {
+  Serial.begin(9600);
+  Wire.begin();
+
+  // Read MPU6050 WHO_AM_I register (0x75) at 0x68
+  Wire.beginTransmission(0x68);
+  Wire.write(0x75);
+  Wire.endTransmission();
+  Wire.requestFrom(0x68, 1);
+  int id = Wire.read();
+
+  // Display status on SSD1306 OLED (0x3C)
+  Wire.beginTransmission(0x3C);
+  Wire.write("MPU6050 ID: 0x" + String(id, 16));
+  Wire.endTransmission();
+
+  Serial.println("I2C MPU6050 WHO_AM_I = 0x" + String(id, 16));
+}
+
+void loop() {
+  delay(10);
+}`,
+  "GPIO 40mA Overcurrent Safety Demo": `void setup() {
+  Serial.begin(9600);
+  pinMode(13, OUTPUT);
+}
+
+void loop() {
+  // Wire D13 directly to LED anode without resistor to trigger 40mA protection!
+  digitalWrite(13, HIGH);
+  Serial.println("D13 driven HIGH without current-limiting resistor!");
+  delay(5);
+}`,
+  "MicroPython Blink + Print": `from machine import Pin
+import time
+
+led = Pin(25, Pin.OUT)
+count = 0
+while True:
+    led.on()
+    count += 1
+    print("Blink #", count, "at", time.ticks_ms(), "ms")
+    time.sleep_ms(2)
+    led.off()
+    time.sleep_ms(2)`,
+};
+
+export default function App() {
+  const [health, setHealth] = useState(null);
+  const [models, setModels] = useState([]);
+  const [experiment, setExperiment] = useState(makeEmptyExperiment);
+  const [result, setResult] = useState(null);
+  const [inspection, setInspection] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [selectedComponent, setSelectedComponent] = useState(null);
+  const [selectedConnection, setSelectedConnection] = useState(null);
+  const [pendingPort, setPendingPort] = useState(null);
+  const [hoveredPin, setHoveredPin] = useState(null);
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("all");
+  const [collapsedGroups, setCollapsedGroups] = useState({
+    semiconductors: true,
+    switches_sensors: true,
+    actuators: true,
+    robotics: true,
+    mechanical: true,
+    digital_io: true,
+    boards: true,
+  });
+  const [drag, setDrag] = useState(null);
+  const [zoom, setZoom] = useState(1);
+  const [analysisType, setAnalysisType] = useState("dc_operating_point");
+  const [stopTime, setStopTime] = useState("0.01");
+  const [timeStep, setTimeStep] = useState("0.0005");
+
+  useEffect(() => {
+    Promise.all([api("/api/health"), api("/api/models")])
+      .then(([h, m]) => {
+        setHealth(h);
+        setModels(m.models || []);
+      })
+      .catch((e) => setError(e.message));
+  }, []);
+
+  useEffect(() => {
+    function handleKeyboard(event) {
+      const target = event.target;
+      const editing = target instanceof HTMLElement &&
+        (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+
+      if (event.key === "Escape") {
+        setPendingPort(null);
+        return;
+      }
+
+      if ((event.key === "Delete" || event.key === "Backspace") && !editing) {
+        if (selectedConnection !== null) {
+          event.preventDefault();
+          deleteConnection(selectedConnection);
+        } else if (selectedComponent) {
+          event.preventDefault();
+          deleteComponent(selectedComponent);
+        }
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyboard);
+    return () => window.removeEventListener("keydown", handleKeyboard);
+  }, [selectedConnection, selectedComponent]);
+
+  const modelMap = useMemo(
+    () => new Map(models.map((model) => [model.id, model])),
+    [models]
+  );
+
+  const categories = useMemo(() => {
+    const presentIds = new Set(models.map((m) => getLibraryGroup(m).id));
+    const ordered = LIBRARY_GROUPS.filter((g) => presentIds.has(g.id));
+    if (presentIds.has("other")) {
+      ordered.push({ id: "other", label: "Other Elements", raw: [] });
+    }
+    return ordered;
+  }, [models]);
+
+  const filteredModels = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return models.filter((model) => {
+      const grp = getLibraryGroup(model);
+      if (category !== "all" && grp.id !== category) return false;
+      if (!q) return true;
+      return (
+        (model.name || "").toLowerCase().includes(q) ||
+        (model.id || "").toLowerCase().includes(q) ||
+        grp.label.toLowerCase().includes(q)
+      );
+    });
+  }, [models, search, category]);
+
+  const groupedModels = useMemo(() => {
+    const buckets = new Map();
+    for (const grp of categories) {
+      buckets.set(grp.id, { ...grp, items: [] });
+    }
+    for (const model of filteredModels) {
+      const grp = getLibraryGroup(model);
+      if (!buckets.has(grp.id)) {
+        buckets.set(grp.id, { ...grp, items: [] });
+      }
+      buckets.get(grp.id).items.push(model);
+    }
+    return Array.from(buckets.values()).filter((g) => g.items.length > 0);
+  }, [categories, filteredModels]);
+  const nodeIds = deriveConnectionNodes(experiment);
+
+  function updateExperiment(updater) {
+    setExperiment((current) =>
+      typeof updater === "function" ? updater(current) : updater
+    );
+    setResult(null);
+    setInspection(null);
+  }
+
+  function addComponent(model, position = null) {
+    const id = `${PREFIX[model.id] || (model.id === BREADBOARD_ID ? "BB" : "X")}${Date.now().toString().slice(-6)}${experiment.components.length}`;
+    const ports = (model.ports || []).map((port) => ({
+      id: port.id,
+      name: port.name,
+      domain: port.domain,
+      interface: port.interface,
+      direction: port.direction,
+      properties: port.properties || {},
+    }));
+
+    const parameters = { ...(DEFAULTS[model.id] || {}) };
+    for (const parameter of model.parameters || []) {
+      if (!(parameter.id in parameters) && parameter.default !== null) {
+        parameters[parameter.id] = parameter.default;
+      }
+    }
+
+    const component = {
+      id,
+      model_id: model.id,
+      model_version: model.version,
+      name: model.name,
+      parameters,
+      ports,
+      initial_state: model.id === "switch.push_button_no" ? { pressed: false } : {},
+      position: position || (model.id === BREADBOARD_ID
+        ? { x: 145, y: 110 }
+        : {
+            x: 170 + (experiment.components.length % 4) * 210,
+            y: 130 + Math.floor(experiment.components.length / 4) * 150,
+          }),
+    };
+
+    updateExperiment((current) => ({
+      ...current,
+      components: [...current.components, component],
+    }));
+    setSelectedComponent(id);
+    setSelectedConnection(null);
+  }
+
+  function canvasPoint(event) {
+    const svg = event.currentTarget.closest("svg") || event.currentTarget;
+    if (svg.createSVGPoint && svg.getScreenCTM()) {
+      const point = svg.createSVGPoint();
+      point.x = event.clientX;
+      point.y = event.clientY;
+      const local = point.matrixTransform(svg.getScreenCTM().inverse());
+      return {
+        x: SVG_W / 2 + (local.x - SVG_W / 2) / zoom,
+        y: SVG_H / 2 + (local.y - SVG_H / 2) / zoom,
+      };
+    }
+    const bounds = svg.getBoundingClientRect();
+    return {
+      x: ((event.clientX - bounds.left) / bounds.width) * SVG_W,
+      y: ((event.clientY - bounds.top) / bounds.height) * SVG_H,
+    };
+  }
+
+  function handleDrop(event) {
+    event.preventDefault();
+    const modelId = event.dataTransfer.getData("application/mgixlab-model");
+    const model = modelMap.get(modelId);
+    if (!model) return;
+
+    const bounds = event.currentTarget.getBoundingClientRect();
+    addComponent(model, {
+      x: Math.max(35, ((event.clientX - bounds.left) / bounds.width) * SVG_W - 75),
+      y: Math.max(35, ((event.clientY - bounds.top) / bounds.height) * SVG_H - 45),
+    });
+  }
+
+  function selectEndpoint(endpoint) {
+    if (!pendingPort) {
+      setPendingPort(endpoint);
+      setSelectedComponent(endpoint.kind === "port" ? endpoint.component_id : endpoint.breadboard_id);
+      setSelectedConnection(null);
+      setError("");
+      return;
+    }
+    const same = endpoint.kind === pendingPort.kind &&
+      (endpoint.kind === "port"
+        ? endpoint.component_id === pendingPort.component_id && endpoint.port_id === pendingPort.port_id
+        : endpoint.breadboard_id === pendingPort.breadboard_id && endpoint.hole_id === pendingPort.hole_id);
+    if (same) {
+      setPendingPort(null);
+      return;
+    }
+    updateExperiment((current) => ({
+      ...current,
+      connections: [...current.connections, {
+        id: `W${Date.now()}`,
+        endpoints: [pendingPort, endpoint],
+        domain: "electrical",
+        properties: {},
+      }],
+    }));
+    setPendingPort(null);
+  }
+
+  function selectPort(componentId, portId) {
+    selectEndpoint({
+      kind: "port",
+      component_id: componentId,
+      port_id: portId,
+    });
+  }
+
+  function selectHole(breadboardId, holeId) {
+    selectEndpoint({ kind: "breadboard_hole", breadboard_id: breadboardId, hole_id: holeId });
+  }
+
+  function updateParameter(componentId, parameterId, value, dataType = "number") {
+    const parsed = dataType === "string" ? value : (value === "" ? "" : Number(value));
+    updateExperiment((current) => ({
+      ...current,
+      components: current.components.map((component) =>
+        component.id === componentId
+          ? {
+              ...component,
+              parameters: {
+                ...component.parameters,
+                [parameterId]: parsed,
+              },
+            }
+          : component
+      ),
+    }));
+  }
+
+  function togglePushButton(componentId) {
+    updateExperiment((current) => ({
+      ...current,
+      components: current.components.map((component) =>
+        component.id === componentId
+          ? {
+              ...component,
+              initial_state: {
+                ...(component.initial_state || {}),
+                pressed: !Boolean(component.initial_state?.pressed),
+              },
+            }
+          : component
+      ),
+    }));
+  }
+
+  function deleteComponent(componentId) {
+    updateExperiment((current) => ({
+      ...current,
+      components: current.components.filter((c) => c.id !== componentId),
+      connections: current.connections.filter(
+        (connection) =>
+          !(connection.endpoints || []).some(
+            (endpoint) =>
+              endpoint.component_id === componentId ||
+              endpoint.breadboard_id === componentId
+          )
+      ),
+    }));
+    setSelectedComponent(null);
+    setPendingPort(null);
+  }
+
+  function deleteConnection(index) {
+    updateExperiment((current) => ({
+      ...current,
+      connections: current.connections.filter((_, i) => i !== index),
+    }));
+    setSelectedConnection(null);
+  }
+
+  async function loadExample() {
+    setBusy(true);
+    setError("");
+    try {
+      const data = await api("/api/examples/dc-resistor");
+      updateExperiment(data);
+      setSelectedComponent(null);
+      setSelectedConnection(null);
+      setPendingPort(null);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runSimulation() {
+    setBusy(true);
+    setError("");
+    setResult(null);
+    try {
+      const report = await api("/api/experiments/inspect", {
+        method: "POST",
+        body: JSON.stringify(experiment),
+      });
+      setInspection(report);
+
+      const data = await api("/api/simulate", {
+        method: "POST",
+        body: JSON.stringify({
+          experiment,
+          analysis_type: analysisType,
+          analysis_settings: analysisType === "transient" ? {
+            stop_time: Number(stopTime) || 0.01,
+            time_step: Number(timeStep) || 0.0005,
+            initial_conditions: false,
+          } : {},
+        }),
+      });
+      setResult(data);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleInteractiveComponentTap(comp) {
+    const mid = (comp?.model_id || "").toLowerCase();
+    if (mid.includes("push")) {
+      togglePushButton(comp.id);
+    } else if (mid.includes("slide") || mid.includes("switch")) {
+      const curClosed = Boolean(
+        comp?.parameters?.closed ??
+        comp?.initial_state?.closed ??
+        (Number(comp?.parameters?.position ?? 0) > 0.5)
+      );
+      const nextClosed = !curClosed;
+      updateExperiment((current) => ({
+        ...current,
+        components: current.components.map((c) =>
+          c.id === comp.id
+            ? {
+                ...c,
+                parameters: { ...(c.parameters || {}), closed: nextClosed, position: nextClosed ? 1 : 0 },
+                initial_state: { ...(c.initial_state || {}), closed: nextClosed },
+              }
+            : c
+        ),
+      }));
+    } else if (mid.includes("potentiometer")) {
+      const cur = Number(comp?.parameters?.wiper ?? comp?.parameters?.position ?? 0.5);
+      const next = cur >= 0.95 ? 0.0 : Math.round((cur + 0.25) * 100) / 100;
+      updateExperiment((current) => ({
+        ...current,
+        components: current.components.map((c) =>
+          c.id === comp.id
+            ? {
+                ...c,
+                parameters: { ...(c.parameters || {}), wiper: next, position: next },
+              }
+            : c
+        ),
+      }));
+    }
+  }
+
+  function startMove(event, component) {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    const point = canvasPoint(event);
+    setSelectedComponent(component.id);
+    setSelectedConnection(null);
+    updateExperiment((current) => {
+      const idx = current.components.findIndex((c) => c.id === component.id);
+      if (idx < 0 || idx === current.components.length - 1) return current;
+      const next = [...current.components];
+      const [picked] = next.splice(idx, 1);
+      next.push(picked);
+      return { ...current, components: next };
+    });
+    setDrag({
+      id: component.id,
+      pointerX: point.x,
+      pointerY: point.y,
+      startX: component.position?.x ?? 100,
+      startY: component.position?.y ?? 100,
+      moved: false,
+    });
+  }
+
+  function moveComponent(event) {
+    if (!drag) return;
+    const point = canvasPoint(event);
+    const dx = point.x - drag.pointerX;
+    const dy = point.y - drag.pointerY;
+    const hasMoved = drag.moved || Math.hypot(dx, dy) > 4;
+
+    setDrag((prev) => (prev ? { ...prev, moved: hasMoved } : null));
+    setExperiment((current) => ({
+      ...current,
+      components: current.components.map((component) => {
+        if (component.id !== drag.id) return component;
+        const size = componentSize(component);
+        return {
+          ...component,
+          position: {
+            x: Math.max(20, Math.min(SVG_W - size.width - 20, drag.startX + dx)),
+            y: Math.max(20, Math.min(SVG_H - size.height - 20, drag.startY + dy)),
+          },
+        };
+      }),
+    }));
+  }
+
+  function finishMove() {
+    if (drag) {
+      const wasTap = !drag.moved;
+      const tappedComp = wasTap
+        ? experiment.components.find((c) => c.id === drag.id)
+        : null;
+      setDrag(null);
+      if (tappedComp) {
+        handleInteractiveComponentTap(tappedComp);
+      } else {
+        setResult(null);
+        setInspection(null);
+      }
+    }
+  }
+
+  const selected = experiment.components.find(
+    (component) => component.id === selectedComponent
+  );
+  const measurements = result?.result?.measurements || [];
+  const selectedMeasurements = selected
+    ? measurements.filter(
+        (measurement) =>
+          measurement.location?.component_id === selected.id
+      )
+    : [];
+  const selectedNodeId =
+    selectedConnection === null ? null : nodeIds[selectedConnection];
+  const selectedNodeMeasurement = selectedNodeId
+    ? measurements.find(
+        (measurement) => measurement.name === `node_voltage:${selectedNodeId}`
+      )
+    : null;
+  const seriesList = result?.result?.series || [];
+  const selectedNodeSeries = selectedNodeId
+    ? seriesList.find((s) => s.name === `node_voltage:${selectedNodeId}`)
+    : seriesList[0] || null;
+
+  function componentMeasurement(name) {
+    return selectedMeasurements.find((m) => m.name.startsWith(name));
+  }
+
+  return (
+    <main className="shell">
+      <header className="topbar">
+        <div className="brand">
+          <b className="logo">M</b>
+          <div>
+            <strong>MGIXLAB</strong>
+            <small>UNIFIED EXPERIMENT ENVIRONMENT</small>
+          </div>
+        </div>
+        <div className={health ? "online" : "offline"}>
+          <i />
+          {health
+            ? `ENGINE ONLINE · ${health.engine} ${health.engine_version}`
+            : "ENGINE DISCONNECTED"}
+        </div>
+      </header>
+
+      <section className="hero">
+        <small>LOCAL-FIRST SIMULATION PLATFORM</small>
+        <h1>Build. Connect. <span>Understand.</span></h1>
+        <p>Design circuits visually, connect terminals and inspect their behaviour.</p>
+      </section>
+
+      {error && <div className="error">{error}</div>}
+
+      <section className="editor-layout">
+        <aside className="panel library">
+          <div className="panel-head">
+            <div><small>COMPONENT LIBRARY</small><h2>Categories</h2></div>
+            <b>{filteredModels.length}/{models.length}</b>
+          </div>
+
+          <div className="library-tools">
+            <input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search parts, sensors, joints…"
+            />
+            <div className="library-filter-row">
+              <select
+                value={category}
+                onChange={(event) => setCategory(event.target.value)}
+              >
+                <option value="all">All categories ({categories.length})</option>
+                {categories.map((item) => (
+                  <option key={item.id} value={item.id}>{item.label}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="ghost-mini-btn"
+                title="Expand or collapse all categories"
+                onClick={() => {
+                  const anyOpen = groupedModels.some((g) => !collapsedGroups[g.id]);
+                  const next = {};
+                  for (const g of categories) next[g.id] = anyOpen;
+                  setCollapsedGroups(next);
+                }}
+              >
+                {groupedModels.some((g) => !collapsedGroups[g.id]) ? "Collapse" : "Expand"}
+              </button>
+            </div>
+          </div>
+
+          <div className="model-list">
+            {groupedModels.length === 0 && (
+              <div className="empty-library">No matching components found.</div>
+            )}
+            {groupedModels.map((group) => {
+              const forceOpen = Boolean(search.trim()) || category !== "all";
+              const isOpen = forceOpen || !collapsedGroups[group.id];
+              return (
+                <div className="category-group" key={group.id}>
+                  <button
+                    type="button"
+                    className={`category-header ${isOpen ? "open" : ""}`}
+                    onClick={() =>
+                      setCollapsedGroups((prev) => ({
+                        ...prev,
+                        [group.id]: !prev[group.id],
+                      }))
+                    }
+                  >
+                    <span className="category-chevron">{isOpen ? "▾" : "▸"}</span>
+                    <span className="category-title">{group.label}</span>
+                    <span className="category-count">{group.items.length}</span>
+                  </button>
+
+                  {isOpen && (
+                    <div className="category-items">
+                      {group.items.map((model) => {
+                        const supported =
+                          model.capabilities?.spice_element ||
+                          model.capabilities?.reference ||
+                          model.capabilities?.mcu_model ||
+                          model.capabilities?.multiphysics_mechanical ||
+                          model.capabilities?.physical_fixture;
+                        return (
+                          <div
+                            className="model"
+                            key={model.id}
+                            draggable
+                            onDragStart={(event) =>
+                              event.dataTransfer.setData(
+                                "application/mgixlab-model",
+                                model.id
+                              )
+                            }
+                            onClick={() => addComponent(model)}
+                            title={model.description || "Click to add or drag into the workspace"}
+                          >
+                            <span>{model.name?.[0]?.toUpperCase() || "M"}</span>
+                            <div className="model-info">
+                              <strong>{model.name}</strong>
+                              <small>{model.ports?.length ? `${model.ports.length} terminals` : "Board fixture"}</small>
+                            </div>
+                            <em className={supported ? "supported" : "catalogue"}>
+                              {model.capabilities?.mcu_model ? "MCU" : (supported ? "SIM" : "LIB")}
+                            </em>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <p className="library-note">
+            Click a category folder to browse, or search above. Click or drag any part onto the canvas.
+          </p>
+        </aside>
+
+        <section className="panel workspace">
+          <div className="panel-head">
+            <div><small>DESIGN AREA</small><h2>Schematic editor</h2></div>
+            <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+              <select
+                value={analysisType}
+                onChange={(e) => { setAnalysisType(e.target.value); setResult(null); }}
+                style={{ padding: "4px 8px", borderRadius: "6px", background: "#162336", color: "#d8e6f5", border: "1px solid #324a68" }}
+              >
+                <option value="dc_operating_point">DC Operating Point</option>
+                <option value="transient">Transient (Waveform)</option>
+              </select>
+              {analysisType === "transient" && (
+                <>
+                  <label style={{ fontSize: "12px", color: "#9fb3c8" }}>
+                    Stop (s):{" "}
+                    <input
+                      type="number"
+                      step="any"
+                      value={stopTime}
+                      onChange={(e) => setStopTime(e.target.value)}
+                      style={{ width: "68px", padding: "3px 6px", background: "#162336", color: "#fff", border: "1px solid #324a68", borderRadius: "4px" }}
+                    />
+                  </label>
+                  <label style={{ fontSize: "12px", color: "#9fb3c8" }}>
+                    Step (s):{" "}
+                    <input
+                      type="number"
+                      step="any"
+                      value={timeStep}
+                      onChange={(e) => setTimeStep(e.target.value)}
+                      style={{ width: "74px", padding: "3px 6px", background: "#162336", color: "#fff", border: "1px solid #324a68", borderRadius: "4px" }}
+                    />
+                  </label>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="experiment-name">
+            <label htmlFor="experiment-name">Experiment</label>
+            <input
+              id="experiment-name"
+              value={experiment.name}
+              onChange={(event) =>
+                updateExperiment((current) => ({
+                  ...current,
+                  name: event.target.value,
+                }))
+              }
+            />
+            <button className="secondary" onClick={() => {
+              updateExperiment(makeEmptyExperiment());
+              setSelectedComponent(null);
+              setSelectedConnection(null);
+              setPendingPort(null);
+            }}>New</button>
+            <button className="secondary" disabled={busy} onClick={loadExample}>
+              Example
+            </button>
+          </div>
+
+          <div className="canvas-toolbar">
+            <div>
+              <span className="mode-active">Schematic + Breadboard</span>
+              <span className="mode-disabled">830-point physical fixture</span>
+            </div>
+            <div className="zoom-tools">
+              <button className="secondary" onClick={() => setZoom((z) => Math.max(.65, z - .1))}>−</button>
+              <span>{Math.round(zoom * 100)}%</span>
+              <button className="secondary" onClick={() => setZoom((z) => Math.min(1.4, z + .1))}>+</button>
+              <button className="secondary" onClick={() => setZoom(1)}>Reset</button>
+            </div>
+          </div>
+
+          <div
+            className="canvas"
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={handleDrop}
+          >
+            <svg
+              viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+              className="schematic"
+              onPointerMove={moveComponent}
+              onPointerUp={finishMove}
+              onPointerLeave={finishMove}
+            >
+              <defs>
+                <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse">
+                  <circle cx="1" cy="1" r="1" fill="#33465d" />
+                </pattern>
+              </defs>
+
+              <rect width={SVG_W} height={SVG_H} fill="url(#grid)" />
+
+              <g transform={`translate(${SVG_W / 2} ${SVG_H / 2}) scale(${zoom}) translate(${-SVG_W / 2} ${-SVG_H / 2})`}>
+                {experiment.connections.map((connection, index) => {
+                  const points = (connection.endpoints || [])
+                    .map((endpoint) => {
+                      const component = experiment.components.find(
+                        (item) => item.id === (endpoint.component_id || endpoint.breadboard_id)
+                      );
+                      if (!component) return null;
+                      if (endpoint.kind === "breadboard_hole" && component.model_id === BREADBOARD_ID) {
+                        const local = breadboardHolePosition(endpoint.hole_id);
+                        return local ? {
+                          x: (component.position?.x ?? 100) + local.x,
+                          y: (component.position?.y ?? 100) + local.y,
+                        } : null;
+                      }
+                      return absolutePort(component, endpoint.port_id);
+                    })
+                    .filter(Boolean);
+
+                  if (points.length < 2) return null;
+                  const active = selectedConnection === index;
+
+                  return (
+                    <g
+                      key={connection.id || index}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setSelectedConnection(index);
+                        setSelectedComponent(null);
+                      }}
+                      className="wire-group"
+                    >
+                      <path d={wirePath(points)} className="wire-hit" />
+                      <path
+                        d={wirePath(points)}
+                        className={active ? "wire active-wire" : "wire"}
+                      />
+                      {points.length > 2 && points.slice(1).map((point, i) => (
+                        <circle key={i} cx={point.x} cy={point.y} r="4" className="junction" />
+                      ))}
+                    </g>
+                  );
+                })}
+
+                {experiment.components.map((component) => {
+                  const model = modelMap.get(component.model_id);
+                  const active = selectedComponent === component.id;
+                  const x = component.position?.x ?? 100;
+                  const y = component.position?.y ?? 100;
+                  const ports = getMergedComponentPorts(component, model);
+                  const positions = terminalPositions(component, model);
+
+                  return (
+                    <g
+                      key={component.id}
+                      transform={`translate(${x} ${y})`}
+                      onPointerDown={(event) => startMove(event, component)}
+                      className={`symbol-component ${active ? "selected-symbol" : ""}`}
+                    >
+                      {(() => {
+                        const hb = getVisualHitbox(component.model_id, componentSize(component));
+                        return (
+                          <rect
+                            x={hb.x}
+                            y={hb.y}
+                            width={hb.width}
+                            height={hb.height}
+                            fill="transparent"
+                            className="symbol-hitbox"
+                          />
+                        );
+                      })()}
+
+                      {component.model_id === BREADBOARD_ID ? (
+                        <BreadboardDrawing
+                          component={component}
+                          active={active}
+                          pendingEndpoint={pendingPort}
+                          onHole={selectHole}
+                        />
+                      ) : (
+                        <SymbolDrawing
+                          component={component}
+                          model={model}
+                          active={active}
+                          simState={result?.result?.metadata?.component_states?.[component.id]}
+                          mcuTelemetry={result?.result?.metadata?.mcu_telemetry?.[component.id]}
+                          isSimulating={Boolean(result)}
+                          onInteractiveAction={handleInteractiveComponentTap}
+                        />
+                      )}
+
+                      {ports.map((port, index) => {
+                        const point = positions[index] || { x: 0, y: 0 };
+                        const pending =
+                          pendingPort?.component_id === component.id &&
+                          pendingPort?.port_id === port.id;
+                        const isHovered =
+                          hoveredPin?.componentId === component.id &&
+                          hoveredPin?.portId === port.id;
+                        const isDense = Boolean(getVisualSpec(component.model_id)?.densePins);
+                        const dotRadius = pending ? 5.8 : isHovered ? 4.8 : isDense ? 2.6 : 3.2;
+                        const hitRadius = isDense ? 6.5 : 11;
+
+                        return (
+                          <g
+                            key={port.id}
+                            className={`terminal ${pending ? "is-pending" : ""} ${isHovered ? "is-hovered" : ""}`}
+                            onPointerEnter={() => setHoveredPin({ componentId: component.id, portId: port.id })}
+                            onPointerLeave={() =>
+                              setHoveredPin((prev) =>
+                                prev?.componentId === component.id && prev?.portId === port.id ? null : prev
+                              )
+                            }
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              selectPort(component.id, port.id);
+                            }}
+                          >
+                            <circle
+                              cx={point.x}
+                              cy={point.y}
+                              r={hitRadius}
+                              className="terminal-hit"
+                            />
+                            <circle
+                              cx={point.x}
+                              cy={point.y}
+                              r={dotRadius}
+                              className={
+                                pending
+                                  ? "terminal-dot pending-dot"
+                                  : isHovered
+                                  ? "terminal-dot hovered-dot"
+                                  : "terminal-dot"
+                              }
+                            />
+                            {(isHovered || pending) && (
+                              <g pointerEvents="none" transform={`translate(${point.x} ${point.y - 14})`}>
+                                <rect
+                                  x={-(port.id.length * 3.6 + 8)}
+                                  y="-9"
+                                  width={port.id.length * 7.2 + 16}
+                                  height="15"
+                                  rx="4"
+                                  fill="#0f172a"
+                                  stroke={pending ? "#fbbf24" : "#38bdf8"}
+                                  strokeWidth="1"
+                                />
+                                <text
+                                  x="0"
+                                  y="1.5"
+                                  textAnchor="middle"
+                                  fill={pending ? "#fde68a" : "#e0f2fe"}
+                                  fontSize="9"
+                                  fontWeight="700"
+                                  fontFamily="monospace"
+                                >
+                                  {port.id.toUpperCase()}
+                                </text>
+                              </g>
+                            )}
+                            {model?.capabilities?.mcu_model && !getVisualSpec(component.model_id) && (
+                              <text
+                                x={point.x === 0 ? 10 : componentSize(component).width - 10}
+                                y={point.y + 3}
+                                textAnchor={point.x === 0 ? "start" : "end"}
+                                fill="#9fb8d4"
+                                fontSize="9"
+                                fontFamily="monospace"
+                              >
+                                {port.id.toUpperCase()}
+                              </text>
+                            )}
+                            <title>{`${component.id}.${port.id} — ${port.name || port.id}`}</title>
+                          </g>
+                        );
+                      })}
+                    </g>
+                  );
+                })}
+              </g>
+
+              {experiment.components.length === 0 && (
+                <text x={SVG_W / 2} y={SVG_H / 2 - 8}
+                  textAnchor="middle" className="empty-title">
+                  Empty schematic
+                </text>
+              )}
+              {experiment.components.length === 0 && (
+                <text x={SVG_W / 2} y={SVG_H / 2 + 22}
+                  textAnchor="middle" className="empty-subtitle">
+                  Add a component from the library to begin
+                </text>
+              )}
+            </svg>
+          </div>
+
+          <div className="connection-bar">
+            <div>
+              <strong>Wiring</strong>
+              <small>
+                {pendingPort
+                  ? `Select the second endpoint for ${endpointLabel(pendingPort)}`
+                  : "Select a component terminal or breadboard hole, then select the second endpoint. Drag parts to move them."}
+              </small>
+            </div>
+            <b>{experiment.connections.length} wires</b>
+          </div>
+
+          <div className="connection-list">
+            {experiment.connections.map((connection, index) => (
+              <div
+                key={connection.id || index}
+                className={`connection-row ${selectedConnection === index ? "active" : ""}`}
+              >
+                <button
+                  className="connection-select"
+                  onClick={() => {
+                    setSelectedConnection(index);
+                    setSelectedComponent(null);
+                  }}
+                >
+                  <span>
+                    {(connection.endpoints || []).map((endpoint) =>
+                      endpointLabel(endpoint)
+                    ).join(" ↔ ")}
+                  </span>
+                  <b>{nodeIds[index] || "unresolved"}</b>
+                </button>
+                <button
+                  className="wire-delete"
+                  title="Delete wire"
+                  onClick={() => deleteConnection(index)}
+                >×</button>
+              </div>
+            ))}
+            {!experiment.connections.length && (
+              <p className="muted compact">No wires yet.</p>
+            )}
+          </div>
+
+          <div className="workspace-footer">
+            <span>
+              {experiment.components.length} components · {experiment.connections.length} connections
+            </span>
+            <button disabled={busy} onClick={runSimulation}>
+              {busy ? "Running…" : "▶ Run simulation"}
+            </button>
+          </div>
+
+          {inspection && (
+            <div className="inspection">
+              <strong>Structural analysis: {inspection.analysis?.status}</strong>
+              <span>{inspection.analysis?.diagnostics?.length ?? 0} diagnostics</span>
+            </div>
+          )}
+        </section>
+      </section>
+
+      <section className="panel inspector">
+        <div className="panel-head">
+          <div><small>INSPECTOR</small><h2>Selected item</h2></div>
+          {result && (
+            <span className={result.status === "VALID" ? "success" : "failure"}>
+              {result.status}
+            </span>
+          )}
+        </div>
+
+        {result?.status === "VALID" && seriesList.length > 0 && (
+          <div style={{ marginBottom: "14px" }}>
+            <strong style={{ fontSize: "13px", color: "#a8ceff" }}>
+              Transient Waveforms ({seriesList.length} nodes)
+            </strong>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "10px" }}>
+              {seriesList.map((s) => (
+                <WaveformChart key={s.name} series={s} />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {selected && (
+          <div className="inspector-content">
+            <div className="inspector-heading">
+              <div>
+                <strong>{selected.name || selected.model_id}</strong>
+                <small>{selected.id} · {selected.model_id}</small>
+              </div>
+              <button className="danger-button" onClick={() => deleteComponent(selected.id)}>
+                Delete component
+              </button>
+            </div>
+
+            <div className="parameter-grid">
+              {(modelMap.get(selected.model_id)?.parameters || []).filter((p) => p.data_type !== "string").map((parameter) => (
+                <label key={parameter.id}>
+                  <span>
+                    {parameter.name || parameter.id}
+                    <small>{parameter.unit || ""}</small>
+                  </span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={selected.parameters?.[parameter.id] ?? ""}
+                    onChange={(event) =>
+                      updateParameter(selected.id, parameter.id, event.target.value, parameter.data_type)
+                    }
+                  />
+                </label>
+              ))}
+              {!modelMap.get(selected.model_id)?.parameters?.length && (
+                <p className="muted">This model has no editable numeric parameters defined.</p>
+              )}
+            </div>
+
+            {(modelMap.get(selected.model_id)?.parameters || []).filter((p) => p.data_type === "string").map((parameter) => {
+              const mcuTelemetry = result?.result?.metadata?.mcu_telemetry?.[selected.id];
+              return (
+              <div key={parameter.id} style={{ marginTop: "12px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" }}>
+                  <strong style={{ fontSize: "13px", color: "#a8ceff" }}>{parameter.name || parameter.id}</strong>
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (e.target.value && MCU_DEMO_SKETCHES[e.target.value]) {
+                        updateParameter(selected.id, parameter.id, MCU_DEMO_SKETCHES[e.target.value], "string");
+                      }
+                    }}
+                    style={{ padding: "4px 8px", borderRadius: "6px", background: "#162336", color: "#d8e6f5", border: "1px solid #324a68", fontSize: "12px" }}
+                  >
+                    <option value="" disabled>Load example sketch...</option>
+                    {Object.keys(MCU_DEMO_SKETCHES).map((label) => (
+                      <option key={label} value={label}>{label}</option>
+                    ))}
+                  </select>
+                </div>
+                <textarea
+                  rows={8}
+                  spellCheck={false}
+                  value={selected.parameters?.[parameter.id] ?? ""}
+                  onChange={(event) =>
+                    updateParameter(selected.id, parameter.id, event.target.value, "string")
+                  }
+                  style={{
+                    width: "100%",
+                    fontFamily: "monospace",
+                    fontSize: "12px",
+                    padding: "10px",
+                    borderRadius: "8px",
+                    background: "#0a111c",
+                    color: "#7ee787",
+                    border: "1px solid #2b415e",
+                    resize: "vertical",
+                  }}
+                />
+
+                {mcuTelemetry && (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "12px", marginTop: "12px" }}>
+                    <div style={{ background: "#09101a", border: "1px solid #26384f", borderRadius: "8px", padding: "10px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "#9fb3c8", marginBottom: "6px" }}>
+                        <strong>Serial Monitor</strong>
+                        <span>{mcuTelemetry.serial_lines?.length || 0} lines</span>
+                      </div>
+                      <pre style={{ margin: 0, maxHeight: "150px", overflowY: "auto", fontFamily: "monospace", fontSize: "11.5px", color: "#ffd580", whiteSpace: "pre-wrap" }}>
+                        {mcuTelemetry.serial_lines?.length
+                          ? mcuTelemetry.serial_lines.map((l) => `[${l.time_ms} ms] ${l.text}`).join("\n")
+                          : "No Serial.println() output yet. Run simulation to execute firmware."}
+                      </pre>
+                    </div>
+
+                    <div style={{ background: "#09101a", border: "1px solid #26384f", borderRadius: "8px", padding: "10px" }}>
+                      <div style={{ fontSize: "12px", color: "#9fb3c8", marginBottom: "6px" }}>
+                        <strong>Live GPIO &amp; ADC Pin States</strong>
+                      </div>
+                      {Object.keys(mcuTelemetry.pin_states || {}).length > 0 ? (
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px", color: "#d8e6f5" }}>
+                          <thead>
+                            <tr style={{ borderBottom: "1px solid #26384f", color: "#8ca2ba", textAlign: "left" }}>
+                              <th style={{ padding: "3px 4px" }}>Pin</th>
+                              <th style={{ padding: "3px 4px" }}>Mode</th>
+                              <th style={{ padding: "3px 4px" }}>V / mA</th>
+                              <th style={{ padding: "3px 4px" }}>State / ADC</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {Object.entries(mcuTelemetry.pin_states).map(([pin, info]) => {
+                              const overLimit = (info.current_ma || 0) > (mcuTelemetry.max_pin_current_ma || 40);
+                              return (
+                              <tr key={pin} style={{ borderBottom: "1px solid #162233" }}>
+                                <td style={{ padding: "3px 4px", fontFamily: "monospace", color: overLimit ? "#f87171" : "#7ee787" }}>{pin.toUpperCase()}</td>
+                                <td style={{ padding: "3px 4px" }}>{info.mode}</td>
+                                <td style={{ padding: "3px 4px", color: overLimit ? "#fca5a5" : "#d8e6f5" }}>
+                                  {info.voltage}V{info.current_ma !== undefined ? ` · ${info.current_ma}mA` : ""}
+                                </td>
+                                <td style={{ padding: "3px 4px" }}>
+                                  {info.adc !== undefined ? `ADC ${info.adc} (${info.logic})` : (info.logic || `${info.duty_pct}%`)}
+                                </td>
+                              </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <p className="muted" style={{ fontSize: "12px", margin: 0 }}>No active GPIO pins configured.</p>
+                      )}
+                    </div>
+
+                    {(mcuTelemetry.electrical_alerts?.length > 0 || mcuTelemetry.i2c_transactions?.length > 0 || mcuTelemetry.spi_transactions?.length > 0 || mcuTelemetry.servos?.length > 0) && (
+                      <div style={{ background: "#09101a", border: "1px solid #26384f", borderRadius: "8px", padding: "10px", gridColumn: "1 / -1" }}>
+                        {mcuTelemetry.electrical_alerts?.length > 0 && (
+                          <div style={{ background: "rgba(127, 29, 29, 0.45)", border: "1px solid #ef4444", borderRadius: "6px", padding: "8px 10px", marginBottom: "8px", color: "#fecaca", fontSize: "12px" }}>
+                            <strong>⚠ Hardware Electrical Protection Alert</strong>
+                            <ul style={{ margin: "4px 0 0 16px", padding: 0 }}>
+                              {mcuTelemetry.electrical_alerts.map((al, i) => (
+                                <li key={i}>{al.message}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {mcuTelemetry.virtual_displays?.oled && (
+                          <div style={{ background: "#020617", border: "2px solid #38bdf8", borderRadius: "6px", padding: "8px 10px", marginBottom: "8px", fontFamily: "monospace", color: "#38bdf8" }}>
+                            <div style={{ fontSize: "10px", color: "#7dd3fc", marginBottom: "4px" }}>{mcuTelemetry.virtual_displays.oled.type}</div>
+                            {mcuTelemetry.virtual_displays.oled.lines.map((ln, idx) => (
+                              <div key={idx} style={{ fontSize: "12px" }}>{ln}</div>
+                            ))}
+                          </div>
+                        )}
+
+                        {mcuTelemetry.servos?.length > 0 && (
+                          <div style={{ fontSize: "12px", color: "#7dd3fc", marginBottom: "6px" }}>
+                            <strong>Servo Actuators:</strong>{" "}
+                            {mcuTelemetry.servos.map((s) => `${s.name} (${s.pin?.toUpperCase()}): ${s.angle}° [${s.pulse_us} µs]`).join(" · ")}
+                          </div>
+                        )}
+
+                        {mcuTelemetry.i2c_transactions?.length > 0 && (
+                          <div style={{ fontSize: "11.5px", color: "#cbd5e1", marginTop: "4px" }}>
+                            <strong style={{ color: "#a8ceff" }}>I2C Bus Activity ({mcuTelemetry.i2c_transactions.length} frames):</strong>
+                            <pre style={{ margin: "4px 0 0", maxHeight: "90px", overflowY: "auto", fontFamily: "monospace", fontSize: "11px", color: "#93c5fd" }}>
+                              {mcuTelemetry.i2c_transactions.map((tx) => `[${tx.time_ms}ms] ${tx.dir} ${tx.addr} (${tx.device}): ${tx.data} ${tx.text ? `"${tx.text}"` : ""}`).join("\n")}
+                            </pre>
+                          </div>
+                        )}
+
+                        {mcuTelemetry.spi_transactions?.length > 0 && (
+                          <div style={{ fontSize: "11.5px", color: "#cbd5e1", marginTop: "4px" }}>
+                            <strong style={{ color: "#a8ceff" }}>SPI Bus Activity ({mcuTelemetry.spi_transactions.length} bytes):</strong>{" "}
+                            <span style={{ fontFamily: "monospace", color: "#86efac" }}>
+                              {mcuTelemetry.spi_transactions.slice(0, 12).map((tx) => `MOSI:${tx.mosi}->MISO:${tx.miso}`).join(" | ")}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+              );
+            })}
+
+            {selected.model_id === "switch.push_button_no" && (
+              <div className="state-control">
+                <div>
+                  <strong>Pushbutton state</strong>
+                  <small>Normally-open contact · DC operating point</small>
+                </div>
+                <button
+                  className={selected.initial_state?.pressed ? "state-pressed" : "secondary"}
+                  onClick={() => togglePushButton(selected.id)}
+                >
+                  {selected.initial_state?.pressed ? "Pressed · Closed" : "Released · Open"}
+                </button>
+              </div>
+            )}
+
+            {result?.status === "VALID" && (
+              <div className="selected-results">
+                {[
+                  ["Voltage", componentMeasurement("component_voltage:")],
+                  ["Current", componentMeasurement("component_current:")],
+                  [
+                    selected.model_id.startsWith("source.")
+                      ? "Delivered power"
+                      : "Power",
+                    componentMeasurement(
+                      selected.model_id.startsWith("source.")
+                        ? "component_delivered_power:"
+                        : "component_power:"
+                    ),
+                  ],
+                ].filter(([, measurement]) => measurement).map(([label, measurement]) => (
+                  <div className="result-tile" key={label}>
+                    <small>{label}</small>
+                    <strong>{formatValue(measurement.value)}</strong>
+                    <small>{measurement.unit}</small>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {selectedConnection !== null && (
+          <div className="inspector-content">
+            <div className="inspector-heading">
+              <div>
+                <strong>Net {selectedNodeId || "unresolved"}</strong>
+                <small>Connection {selectedConnection + 1}</small>
+              </div>
+              <span>Node voltage</span>
+            </div>
+            {selectedNodeMeasurement ? (
+              <>
+                <div className="result-tile node-result">
+                  <small>{analysisType === "transient" ? "Final node voltage" : "Node voltage"}</small>
+                  <strong>{formatValue(selectedNodeMeasurement.value)}</strong>
+                  <small>V</small>
+                </div>
+                {selectedNodeSeries && <WaveformChart series={selectedNodeSeries} />}
+              </>
+            ) : (
+              <p className="muted">
+                Run a valid simulation to see this node's voltage. Ground is 0 V.
+              </p>
+            )}
+          </div>
+        )}
+
+        {!selected && selectedConnection === null && (
+          <>
+            <p className="muted inspector-empty">
+              Select a component to edit its parameters and inspect its voltage,
+              current and power. Select a wire to inspect its node voltage.
+            </p>
+            {result?.status === "VALID" && seriesList.map((s) => (
+              <WaveformChart key={s.name} series={s} />
+            ))}
+          </>
+        )}
+
+        {result && result.status !== "VALID" && (
+          <div className="diagnostics">
+            <strong>Simulation diagnostics</strong>
+            {(result.result?.diagnostics || result.analysis?.diagnostics || []).map((item, index) => (
+              <p key={index}><b>{item.code}</b> — {item.message}</p>
+            ))}
+            {!result.result?.diagnostics?.length && (
+              <p className="muted">See structural analysis and raw response for details.</p>
+            )}
+          </div>
+        )}
+
+        {result && (
+          <details className="raw-details">
+            <summary>Raw engine output and complete measurements</summary>
+            <pre>{JSON.stringify(result, null, 2)}</pre>
+          </details>
+        )}
+      </section>
+
+      <footer>MGIXLAB · LOCAL COMPUTATION · NGSPICE DC BACKEND</footer>
+    </main>
+  );
+}

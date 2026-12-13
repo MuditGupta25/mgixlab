@@ -1,0 +1,8156 @@
+import { useEffect, useState } from "react";
+import { getComponentSpec } from "../components/index.js";
+
+const SKIP_IDS = new Set([
+  "physical.breadboard_830",
+  "physical.perfboard",
+  "breadboard.perfboard",
+]);
+
+const OVERRIDE_ALIAS_SOURCE = {
+  "switch.relay_5v": "actuator.relay_5v",
+  "interface.uart": "communication.uart",
+  "driver.l298n_module": "driver.l298n",
+  "ic.l298n": "driver.l298n"
+};
+
+const PRECALIBRATED = {
+  "driver.l298n_module": {
+    "width": 152,
+    "height": 152,
+    "trim": {
+      "x": 23,
+      "y": 23,
+      "w": 822,
+      "h": 822,
+      "imgW": 868,
+      "imgH": 868
+    },
+    "ports": {
+      "vms": {
+        "x": 16,
+        "y": 142,
+        "label": "VMS"
+      },
+      "gnd": {
+        "x": 31,
+        "y": 142,
+        "label": "GND"
+      },
+      "5v": {
+        "x": 46,
+        "y": 142,
+        "label": "5V"
+      },
+      "ena": {
+        "x": 61,
+        "y": 142,
+        "label": "ENA"
+      },
+      "in1": {
+        "x": 76,
+        "y": 142,
+        "label": "IN1"
+      },
+      "in2": {
+        "x": 91,
+        "y": 142,
+        "label": "IN2"
+      },
+      "in3": {
+        "x": 106,
+        "y": 142,
+        "label": "IN3"
+      },
+      "in4": {
+        "x": 121,
+        "y": 142,
+        "label": "IN4"
+      },
+      "enb": {
+        "x": 136,
+        "y": 142,
+        "label": "ENB"
+      },
+      "out1": {
+        "x": 8,
+        "y": 42,
+        "label": "OUT1"
+      },
+      "out2": {
+        "x": 8,
+        "y": 57,
+        "label": "OUT2"
+      },
+      "out3": {
+        "x": 144,
+        "y": 42,
+        "label": "OUT3"
+      },
+      "out4": {
+        "x": 144,
+        "y": 57,
+        "label": "OUT4"
+      }
+    }
+  },
+  "ic.4n35": {
+    "width": 66,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "anode": {
+        "x": 18,
+        "y": 68,
+        "label": "ANODE",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "base": {
+        "x": 18,
+        "y": 4,
+        "label": "BASE",
+        "pin": 6,
+        "side": "top"
+      },
+      "cathode": {
+        "x": 33,
+        "y": 68,
+        "label": "CATHODE",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "collector": {
+        "x": 33,
+        "y": 4,
+        "label": "COLLECTOR",
+        "pin": 5,
+        "side": "top"
+      },
+      "nc": {
+        "x": 48,
+        "y": 68,
+        "label": "NC",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "emitter": {
+        "x": 48,
+        "y": 4,
+        "label": "EMITTER",
+        "pin": 4,
+        "side": "top"
+      }
+    }
+  },
+  "ic.74hc00": {
+    "width": 126,
+    "height": 72,
+    "trim": {
+      "x": 2,
+      "y": 3,
+      "w": 1020,
+      "h": 1018,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 18,
+        "y": 13.5,
+        "label": "VCC",
+        "pin": 14,
+        "side": "top"
+      },
+      "b4": {
+        "x": 33,
+        "y": 13.5,
+        "label": "B4",
+        "pin": 13,
+        "side": "top"
+      },
+      "a4": {
+        "x": 48,
+        "y": 13.5,
+        "label": "A4",
+        "pin": 12,
+        "side": "top"
+      },
+      "y4": {
+        "x": 63,
+        "y": 13.5,
+        "label": "Y4",
+        "pin": 11,
+        "side": "top"
+      },
+      "b3": {
+        "x": 78,
+        "y": 13.5,
+        "label": "B3",
+        "pin": 10,
+        "side": "top"
+      },
+      "a3": {
+        "x": 93,
+        "y": 13.5,
+        "label": "A3",
+        "pin": 9,
+        "side": "top"
+      },
+      "y3": {
+        "x": 108,
+        "y": 13.5,
+        "label": "Y3",
+        "pin": 8,
+        "side": "top"
+      },
+      "a1": {
+        "x": 18,
+        "y": 58.5,
+        "label": "A1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "b1": {
+        "x": 33,
+        "y": 58.5,
+        "label": "B1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "y1": {
+        "x": 48,
+        "y": 58.5,
+        "label": "Y1",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "a2": {
+        "x": 63,
+        "y": 58.5,
+        "label": "A2",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "b2": {
+        "x": 78,
+        "y": 58.5,
+        "label": "B2",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "y2": {
+        "x": 93,
+        "y": 58.5,
+        "label": "Y2",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 108,
+        "y": 58.5,
+        "label": "GND",
+        "pin": 7,
+        "side": "bottom"
+      }
+    }
+  },
+  "ic.74hc02": {
+    "width": 126,
+    "height": 72,
+    "trim": {
+      "x": 2,
+      "y": 3,
+      "w": 1020,
+      "h": 1018,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 18,
+        "y": 13.5,
+        "label": "VCC",
+        "pin": 14,
+        "side": "top"
+      },
+      "y4": {
+        "x": 33,
+        "y": 13.5,
+        "label": "Y4",
+        "pin": 13,
+        "side": "top"
+      },
+      "b4": {
+        "x": 48,
+        "y": 13.5,
+        "label": "B4",
+        "pin": 12,
+        "side": "top"
+      },
+      "a4": {
+        "x": 63,
+        "y": 13.5,
+        "label": "A4",
+        "pin": 11,
+        "side": "top"
+      },
+      "y3": {
+        "x": 78,
+        "y": 13.5,
+        "label": "Y3",
+        "pin": 10,
+        "side": "top"
+      },
+      "b3": {
+        "x": 93,
+        "y": 13.5,
+        "label": "B3",
+        "pin": 9,
+        "side": "top"
+      },
+      "a3": {
+        "x": 108,
+        "y": 13.5,
+        "label": "A3",
+        "pin": 8,
+        "side": "top"
+      },
+      "y1": {
+        "x": 18,
+        "y": 58.5,
+        "label": "Y1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "a1": {
+        "x": 33,
+        "y": 58.5,
+        "label": "A1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "b1": {
+        "x": 48,
+        "y": 58.5,
+        "label": "B1",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "y2": {
+        "x": 63,
+        "y": 58.5,
+        "label": "Y2",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "a2": {
+        "x": 78,
+        "y": 58.5,
+        "label": "A2",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "b2": {
+        "x": 93,
+        "y": 58.5,
+        "label": "B2",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 108,
+        "y": 58.5,
+        "label": "GND",
+        "pin": 7,
+        "side": "bottom"
+      }
+    }
+  },
+  "ic.74hc04": {
+    "width": 126,
+    "height": 72,
+    "trim": {
+      "x": 2,
+      "y": 3,
+      "w": 1020,
+      "h": 1018,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 18,
+        "y": 13.5,
+        "label": "VCC",
+        "pin": 14,
+        "side": "top"
+      },
+      "a6": {
+        "x": 33,
+        "y": 13.5,
+        "label": "A6",
+        "pin": 13,
+        "side": "top"
+      },
+      "y6": {
+        "x": 48,
+        "y": 13.5,
+        "label": "Y6",
+        "pin": 12,
+        "side": "top"
+      },
+      "a5": {
+        "x": 63,
+        "y": 13.5,
+        "label": "A5",
+        "pin": 11,
+        "side": "top"
+      },
+      "y5": {
+        "x": 78,
+        "y": 13.5,
+        "label": "Y5",
+        "pin": 10,
+        "side": "top"
+      },
+      "a4": {
+        "x": 93,
+        "y": 13.5,
+        "label": "A4",
+        "pin": 9,
+        "side": "top"
+      },
+      "y4": {
+        "x": 108,
+        "y": 13.5,
+        "label": "Y4",
+        "pin": 8,
+        "side": "top"
+      },
+      "a1": {
+        "x": 18,
+        "y": 58.5,
+        "label": "A1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "y1": {
+        "x": 33,
+        "y": 58.5,
+        "label": "Y1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "a2": {
+        "x": 48,
+        "y": 58.5,
+        "label": "A2",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "y2": {
+        "x": 63,
+        "y": 58.5,
+        "label": "Y2",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "a3": {
+        "x": 78,
+        "y": 58.5,
+        "label": "A3",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "y3": {
+        "x": 93,
+        "y": 58.5,
+        "label": "Y3",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 108,
+        "y": 58.5,
+        "label": "GND",
+        "pin": 7,
+        "side": "bottom"
+      }
+    }
+  },
+  "ic.74hc08": {
+    "width": 126,
+    "height": 72,
+    "trim": {
+      "x": 2,
+      "y": 3,
+      "w": 1020,
+      "h": 1018,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 18,
+        "y": 13.5,
+        "label": "VCC",
+        "pin": 14,
+        "side": "top"
+      },
+      "b4": {
+        "x": 33,
+        "y": 13.5,
+        "label": "B4",
+        "pin": 13,
+        "side": "top"
+      },
+      "a4": {
+        "x": 48,
+        "y": 13.5,
+        "label": "A4",
+        "pin": 12,
+        "side": "top"
+      },
+      "y4": {
+        "x": 63,
+        "y": 13.5,
+        "label": "Y4",
+        "pin": 11,
+        "side": "top"
+      },
+      "b3": {
+        "x": 78,
+        "y": 13.5,
+        "label": "B3",
+        "pin": 10,
+        "side": "top"
+      },
+      "a3": {
+        "x": 93,
+        "y": 13.5,
+        "label": "A3",
+        "pin": 9,
+        "side": "top"
+      },
+      "y3": {
+        "x": 108,
+        "y": 13.5,
+        "label": "Y3",
+        "pin": 8,
+        "side": "top"
+      },
+      "a1": {
+        "x": 18,
+        "y": 58.5,
+        "label": "A1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "b1": {
+        "x": 33,
+        "y": 58.5,
+        "label": "B1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "y1": {
+        "x": 48,
+        "y": 58.5,
+        "label": "Y1",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "a2": {
+        "x": 63,
+        "y": 58.5,
+        "label": "A2",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "b2": {
+        "x": 78,
+        "y": 58.5,
+        "label": "B2",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "y2": {
+        "x": 93,
+        "y": 58.5,
+        "label": "Y2",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 108,
+        "y": 58.5,
+        "label": "GND",
+        "pin": 7,
+        "side": "bottom"
+      }
+    }
+  },
+  "ic.74hc138": {
+    "width": 141,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "a": {
+        "x": 18,
+        "y": 68,
+        "label": "A",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC",
+        "pin": 16,
+        "side": "top"
+      },
+      "b": {
+        "x": 33,
+        "y": 68,
+        "label": "B",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "y0": {
+        "x": 33,
+        "y": 4,
+        "label": "Y0",
+        "pin": 15,
+        "side": "top"
+      },
+      "c": {
+        "x": 48,
+        "y": 68,
+        "label": "C",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "y1": {
+        "x": 48,
+        "y": 4,
+        "label": "Y1",
+        "pin": 14,
+        "side": "top"
+      },
+      "g2a": {
+        "x": 63,
+        "y": 68,
+        "label": "G2A",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "y2": {
+        "x": 63,
+        "y": 4,
+        "label": "Y2",
+        "pin": 13,
+        "side": "top"
+      },
+      "g2b": {
+        "x": 78,
+        "y": 68,
+        "label": "G2B",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "y3": {
+        "x": 78,
+        "y": 4,
+        "label": "Y3",
+        "pin": 12,
+        "side": "top"
+      },
+      "g1": {
+        "x": 93,
+        "y": 68,
+        "label": "G1",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "y4": {
+        "x": 93,
+        "y": 4,
+        "label": "Y4",
+        "pin": 11,
+        "side": "top"
+      },
+      "y7": {
+        "x": 108,
+        "y": 68,
+        "label": "Y7",
+        "pin": 7,
+        "side": "bottom"
+      },
+      "y5": {
+        "x": 108,
+        "y": 4,
+        "label": "Y5",
+        "pin": 10,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 123,
+        "y": 68,
+        "label": "GND",
+        "pin": 8,
+        "side": "bottom"
+      },
+      "y6": {
+        "x": 123,
+        "y": 4,
+        "label": "Y6",
+        "pin": 9,
+        "side": "top"
+      }
+    }
+  },
+  "ic.74hc32": {
+    "width": 126,
+    "height": 72,
+    "trim": {
+      "x": 2,
+      "y": 3,
+      "w": 1020,
+      "h": 1018,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 18,
+        "y": 13.5,
+        "label": "VCC",
+        "pin": 14,
+        "side": "top"
+      },
+      "b4": {
+        "x": 33,
+        "y": 13.5,
+        "label": "B4",
+        "pin": 13,
+        "side": "top"
+      },
+      "a4": {
+        "x": 48,
+        "y": 13.5,
+        "label": "A4",
+        "pin": 12,
+        "side": "top"
+      },
+      "y4": {
+        "x": 63,
+        "y": 13.5,
+        "label": "Y4",
+        "pin": 11,
+        "side": "top"
+      },
+      "b3": {
+        "x": 78,
+        "y": 13.5,
+        "label": "B3",
+        "pin": 10,
+        "side": "top"
+      },
+      "a3": {
+        "x": 93,
+        "y": 13.5,
+        "label": "A3",
+        "pin": 9,
+        "side": "top"
+      },
+      "y3": {
+        "x": 108,
+        "y": 13.5,
+        "label": "Y3",
+        "pin": 8,
+        "side": "top"
+      },
+      "a1": {
+        "x": 18,
+        "y": 58.5,
+        "label": "A1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "b1": {
+        "x": 33,
+        "y": 58.5,
+        "label": "B1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "y1": {
+        "x": 48,
+        "y": 58.5,
+        "label": "Y1",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "a2": {
+        "x": 63,
+        "y": 58.5,
+        "label": "A2",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "b2": {
+        "x": 78,
+        "y": 58.5,
+        "label": "B2",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "y2": {
+        "x": 93,
+        "y": 58.5,
+        "label": "Y2",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 108,
+        "y": 58.5,
+        "label": "GND",
+        "pin": 7,
+        "side": "bottom"
+      }
+    }
+  },
+  "ic.74hc595": {
+    "width": 141,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "qb": {
+        "x": 18,
+        "y": 68,
+        "label": "QB",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC",
+        "pin": 16,
+        "side": "top"
+      },
+      "qc": {
+        "x": 33,
+        "y": 68,
+        "label": "QC",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "qa": {
+        "x": 33,
+        "y": 4,
+        "label": "QA",
+        "pin": 15,
+        "side": "top"
+      },
+      "qd": {
+        "x": 48,
+        "y": 68,
+        "label": "QD",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "ser": {
+        "x": 48,
+        "y": 4,
+        "label": "SER",
+        "pin": 14,
+        "side": "top"
+      },
+      "qe": {
+        "x": 63,
+        "y": 68,
+        "label": "QE",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "oe": {
+        "x": 63,
+        "y": 4,
+        "label": "OE",
+        "pin": 13,
+        "side": "top"
+      },
+      "qf": {
+        "x": 78,
+        "y": 68,
+        "label": "QF",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "rclk": {
+        "x": 78,
+        "y": 4,
+        "label": "RCLK",
+        "pin": 12,
+        "side": "top"
+      },
+      "qg": {
+        "x": 93,
+        "y": 68,
+        "label": "QG",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "srclk": {
+        "x": 93,
+        "y": 4,
+        "label": "SRCLK",
+        "pin": 11,
+        "side": "top"
+      },
+      "qh": {
+        "x": 108,
+        "y": 68,
+        "label": "QH",
+        "pin": 7,
+        "side": "bottom"
+      },
+      "srclr": {
+        "x": 108,
+        "y": 4,
+        "label": "SRCLR",
+        "pin": 10,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 123,
+        "y": 68,
+        "label": "GND",
+        "pin": 8,
+        "side": "bottom"
+      },
+      "qh_prime": {
+        "x": 123,
+        "y": 4,
+        "label": "QH_PRIME",
+        "pin": 9,
+        "side": "top"
+      }
+    }
+  },
+  "ic.74hc86": {
+    "width": 126,
+    "height": 72,
+    "trim": {
+      "x": 2,
+      "y": 3,
+      "w": 1020,
+      "h": 1018,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 18,
+        "y": 13.5,
+        "label": "VCC",
+        "pin": 14,
+        "side": "top"
+      },
+      "b4": {
+        "x": 33,
+        "y": 13.5,
+        "label": "B4",
+        "pin": 13,
+        "side": "top"
+      },
+      "a4": {
+        "x": 48,
+        "y": 13.5,
+        "label": "A4",
+        "pin": 12,
+        "side": "top"
+      },
+      "y4": {
+        "x": 63,
+        "y": 13.5,
+        "label": "Y4",
+        "pin": 11,
+        "side": "top"
+      },
+      "b3": {
+        "x": 78,
+        "y": 13.5,
+        "label": "B3",
+        "pin": 10,
+        "side": "top"
+      },
+      "a3": {
+        "x": 93,
+        "y": 13.5,
+        "label": "A3",
+        "pin": 9,
+        "side": "top"
+      },
+      "y3": {
+        "x": 108,
+        "y": 13.5,
+        "label": "Y3",
+        "pin": 8,
+        "side": "top"
+      },
+      "a1": {
+        "x": 18,
+        "y": 58.5,
+        "label": "A1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "b1": {
+        "x": 33,
+        "y": 58.5,
+        "label": "B1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "y1": {
+        "x": 48,
+        "y": 58.5,
+        "label": "Y1",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "a2": {
+        "x": 63,
+        "y": 58.5,
+        "label": "A2",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "b2": {
+        "x": 78,
+        "y": 58.5,
+        "label": "B2",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "y2": {
+        "x": 93,
+        "y": 58.5,
+        "label": "Y2",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 108,
+        "y": 58.5,
+        "label": "GND",
+        "pin": 7,
+        "side": "bottom"
+      }
+    }
+  },
+  "ic.74ls47": {
+    "width": 141,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "b": {
+        "x": 18,
+        "y": 68,
+        "label": "B",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC",
+        "pin": 16,
+        "side": "top"
+      },
+      "c": {
+        "x": 33,
+        "y": 68,
+        "label": "C",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "f_seg": {
+        "x": 33,
+        "y": 4,
+        "label": "F_SEG",
+        "pin": 15,
+        "side": "top"
+      },
+      "lt": {
+        "x": 48,
+        "y": 68,
+        "label": "LT",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "g_seg": {
+        "x": 48,
+        "y": 4,
+        "label": "G_SEG",
+        "pin": 14,
+        "side": "top"
+      },
+      "bi_rbo": {
+        "x": 63,
+        "y": 68,
+        "label": "BI_RBO",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "a_seg": {
+        "x": 63,
+        "y": 4,
+        "label": "A_SEG",
+        "pin": 13,
+        "side": "top"
+      },
+      "rbi": {
+        "x": 78,
+        "y": 68,
+        "label": "RBI",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "b_seg": {
+        "x": 78,
+        "y": 4,
+        "label": "B_SEG",
+        "pin": 12,
+        "side": "top"
+      },
+      "d": {
+        "x": 93,
+        "y": 68,
+        "label": "D",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "c_seg": {
+        "x": 93,
+        "y": 4,
+        "label": "C_SEG",
+        "pin": 11,
+        "side": "top"
+      },
+      "a": {
+        "x": 108,
+        "y": 68,
+        "label": "A",
+        "pin": 7,
+        "side": "bottom"
+      },
+      "d_seg": {
+        "x": 108,
+        "y": 4,
+        "label": "D_SEG",
+        "pin": 10,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 123,
+        "y": 68,
+        "label": "GND",
+        "pin": 8,
+        "side": "bottom"
+      },
+      "e": {
+        "x": 123,
+        "y": 4,
+        "label": "E",
+        "pin": 9,
+        "side": "top"
+      }
+    }
+  },
+  "ic.a4988": {
+    "width": 141,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "en": {
+        "x": 18,
+        "y": 68,
+        "label": "EN",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vmot": {
+        "x": 18,
+        "y": 4,
+        "label": "VMOT",
+        "pin": 16,
+        "side": "top"
+      },
+      "ms1": {
+        "x": 33,
+        "y": 68,
+        "label": "MS1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "gnd_mot": {
+        "x": 33,
+        "y": 4,
+        "label": "GND_MOT",
+        "pin": 15,
+        "side": "top"
+      },
+      "ms2": {
+        "x": 48,
+        "y": 68,
+        "label": "MS2",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "2b": {
+        "x": 48,
+        "y": 4,
+        "label": "2B",
+        "pin": 14,
+        "side": "top"
+      },
+      "ms3": {
+        "x": 63,
+        "y": 68,
+        "label": "MS3",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "2a": {
+        "x": 63,
+        "y": 4,
+        "label": "2A",
+        "pin": 13,
+        "side": "top"
+      },
+      "rst": {
+        "x": 78,
+        "y": 68,
+        "label": "RST",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "1a": {
+        "x": 78,
+        "y": 4,
+        "label": "1A",
+        "pin": 12,
+        "side": "top"
+      },
+      "slp": {
+        "x": 93,
+        "y": 68,
+        "label": "SLP",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "1b": {
+        "x": 93,
+        "y": 4,
+        "label": "1B",
+        "pin": 11,
+        "side": "top"
+      },
+      "step": {
+        "x": 108,
+        "y": 68,
+        "label": "STEP",
+        "pin": 7,
+        "side": "bottom"
+      },
+      "vdd": {
+        "x": 108,
+        "y": 4,
+        "label": "VDD",
+        "pin": 10,
+        "side": "top"
+      },
+      "dir": {
+        "x": 123,
+        "y": 68,
+        "label": "DIR",
+        "pin": 8,
+        "side": "bottom"
+      },
+      "gnd_log": {
+        "x": 123,
+        "y": 4,
+        "label": "GND_LOG",
+        "pin": 9,
+        "side": "top"
+      }
+    }
+  },
+  "ic.adc": {
+    "width": 114,
+    "height": 73,
+    "trim": {
+      "x": 2,
+      "y": 183,
+      "w": 1020,
+      "h": 658,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vin": {
+        "x": 33.7,
+        "y": 66.3,
+        "label": "VIN"
+      },
+      "clk": {
+        "x": 44.1,
+        "y": 66.3,
+        "label": "CLK"
+      },
+      "dout": {
+        "x": 54.4,
+        "y": 66.3,
+        "label": "DOUT"
+      },
+      "gnd": {
+        "x": 64.7,
+        "y": 66.3,
+        "label": "GND"
+      }
+    }
+  },
+  "ic.ams1117_3v3": {
+    "width": 96,
+    "height": 104,
+    "trim": null,
+    "ports": {
+      "gnd": {
+        "x": 33,
+        "y": 100,
+        "label": "GND"
+      },
+      "vout": {
+        "x": 48,
+        "y": 100,
+        "label": "VOUT"
+      },
+      "vin": {
+        "x": 63,
+        "y": 100,
+        "label": "VIN"
+      }
+    }
+  },
+  "ic.at24c256": {
+    "width": 81,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "a0": {
+        "x": 18,
+        "y": 68,
+        "label": "A0",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC",
+        "pin": 8,
+        "side": "top"
+      },
+      "a1": {
+        "x": 33,
+        "y": 68,
+        "label": "A1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "wp": {
+        "x": 33,
+        "y": 4,
+        "label": "WP",
+        "pin": 7,
+        "side": "top"
+      },
+      "a2": {
+        "x": 48,
+        "y": 68,
+        "label": "A2",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "scl": {
+        "x": 48,
+        "y": 4,
+        "label": "SCL",
+        "pin": 6,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 63,
+        "y": 68,
+        "label": "GND",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "sda": {
+        "x": 63,
+        "y": 4,
+        "label": "SDA",
+        "pin": 5,
+        "side": "top"
+      }
+    }
+  },
+  "ic.cd4017": {
+    "width": 141,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "q5": {
+        "x": 18,
+        "y": 68,
+        "label": "Q5",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC",
+        "pin": 16,
+        "side": "top"
+      },
+      "q1": {
+        "x": 33,
+        "y": 68,
+        "label": "Q1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "rst": {
+        "x": 33,
+        "y": 4,
+        "label": "RST",
+        "pin": 15,
+        "side": "top"
+      },
+      "q0": {
+        "x": 48,
+        "y": 68,
+        "label": "Q0",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "clk": {
+        "x": 48,
+        "y": 4,
+        "label": "CLK",
+        "pin": 14,
+        "side": "top"
+      },
+      "q2": {
+        "x": 63,
+        "y": 68,
+        "label": "Q2",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "en": {
+        "x": 63,
+        "y": 4,
+        "label": "EN",
+        "pin": 13,
+        "side": "top"
+      },
+      "q6": {
+        "x": 78,
+        "y": 68,
+        "label": "Q6",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "co": {
+        "x": 78,
+        "y": 4,
+        "label": "CO",
+        "pin": 12,
+        "side": "top"
+      },
+      "q7": {
+        "x": 93,
+        "y": 68,
+        "label": "Q7",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "q9": {
+        "x": 93,
+        "y": 4,
+        "label": "Q9",
+        "pin": 11,
+        "side": "top"
+      },
+      "q3": {
+        "x": 108,
+        "y": 68,
+        "label": "Q3",
+        "pin": 7,
+        "side": "bottom"
+      },
+      "q4": {
+        "x": 108,
+        "y": 4,
+        "label": "Q4",
+        "pin": 10,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 123,
+        "y": 68,
+        "label": "GND",
+        "pin": 8,
+        "side": "bottom"
+      },
+      "q8": {
+        "x": 123,
+        "y": 4,
+        "label": "Q8",
+        "pin": 9,
+        "side": "top"
+      }
+    }
+  },
+  "ic.cd4051": {
+    "width": 141,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "ch4": {
+        "x": 18,
+        "y": 68,
+        "label": "CH4",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC",
+        "pin": 16,
+        "side": "top"
+      },
+      "ch6": {
+        "x": 33,
+        "y": 68,
+        "label": "CH6",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "ch2": {
+        "x": 33,
+        "y": 4,
+        "label": "CH2",
+        "pin": 15,
+        "side": "top"
+      },
+      "com": {
+        "x": 48,
+        "y": 68,
+        "label": "COM",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "ch1": {
+        "x": 48,
+        "y": 4,
+        "label": "CH1",
+        "pin": 14,
+        "side": "top"
+      },
+      "ch7": {
+        "x": 63,
+        "y": 68,
+        "label": "CH7",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "ch0": {
+        "x": 63,
+        "y": 4,
+        "label": "CH0",
+        "pin": 13,
+        "side": "top"
+      },
+      "ch5": {
+        "x": 78,
+        "y": 68,
+        "label": "CH5",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "ch3": {
+        "x": 78,
+        "y": 4,
+        "label": "CH3",
+        "pin": 12,
+        "side": "top"
+      },
+      "inh": {
+        "x": 93,
+        "y": 68,
+        "label": "INH",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "a": {
+        "x": 93,
+        "y": 4,
+        "label": "A",
+        "pin": 11,
+        "side": "top"
+      },
+      "vee": {
+        "x": 108,
+        "y": 68,
+        "label": "VEE",
+        "pin": 7,
+        "side": "bottom"
+      },
+      "b": {
+        "x": 108,
+        "y": 4,
+        "label": "B",
+        "pin": 10,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 123,
+        "y": 68,
+        "label": "GND",
+        "pin": 8,
+        "side": "bottom"
+      },
+      "c": {
+        "x": 123,
+        "y": 4,
+        "label": "C",
+        "pin": 9,
+        "side": "top"
+      }
+    }
+  },
+  "ic.d_flipflop": {
+    "width": 132,
+    "height": 63,
+    "trim": {
+      "x": 2,
+      "y": 267,
+      "w": 1020,
+      "h": 490,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "d": {
+        "x": 37.4,
+        "y": 55.1,
+        "label": "D"
+      },
+      "clk": {
+        "x": 56.5,
+        "y": 55.1,
+        "label": "CLK"
+      },
+      "q": {
+        "x": 75.5,
+        "y": 55.1,
+        "label": "Q"
+      },
+      "q_bar": {
+        "x": 94.6,
+        "y": 55.1,
+        "label": "Q_BAR"
+      }
+    }
+  },
+  "ic.dac": {
+    "width": 98,
+    "height": 85,
+    "trim": {
+      "x": 2,
+      "y": 69,
+      "w": 1020,
+      "h": 886,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "din": {
+        "x": 22.7,
+        "y": 76.7,
+        "label": "DIN"
+      },
+      "clk": {
+        "x": 35.8,
+        "y": 76.7,
+        "label": "CLK"
+      },
+      "vout": {
+        "x": 48.8,
+        "y": 76.7,
+        "label": "VOUT"
+      },
+      "gnd": {
+        "x": 61.9,
+        "y": 76.7,
+        "label": "GND"
+      }
+    }
+  },
+  "ic.dip8": {
+    "width": 76,
+    "height": 76,
+    "trim": {
+      "x": 101,
+      "y": 101,
+      "w": 822,
+      "h": 822,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "p8": {
+        "x": 6.8,
+        "y": 0.4,
+        "label": "P8",
+        "pin": 8,
+        "side": "top"
+      },
+      "p7": {
+        "x": 27.6,
+        "y": 0.4,
+        "label": "P7",
+        "pin": 7,
+        "side": "top"
+      },
+      "p6": {
+        "x": 48.4,
+        "y": 0.4,
+        "label": "P6",
+        "pin": 6,
+        "side": "top"
+      },
+      "p5": {
+        "x": 69.1,
+        "y": 0.4,
+        "label": "P5",
+        "pin": 5,
+        "side": "top"
+      },
+      "p1": {
+        "x": 6.8,
+        "y": 75.5,
+        "label": "P1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "p2": {
+        "x": 27.6,
+        "y": 75.5,
+        "label": "P2",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "p3": {
+        "x": 48.4,
+        "y": 75.5,
+        "label": "P3",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "p4": {
+        "x": 69.1,
+        "y": 75.5,
+        "label": "P4",
+        "pin": 4,
+        "side": "bottom"
+      }
+    }
+  },
+  "ic.ds1307": {
+    "width": 81,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "x1": {
+        "x": 18,
+        "y": 68,
+        "label": "X1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC",
+        "pin": 8,
+        "side": "top"
+      },
+      "x2": {
+        "x": 33,
+        "y": 68,
+        "label": "X2",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "sqw": {
+        "x": 33,
+        "y": 4,
+        "label": "SQW",
+        "pin": 7,
+        "side": "top"
+      },
+      "vbat": {
+        "x": 48,
+        "y": 68,
+        "label": "VBAT",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "scl": {
+        "x": 48,
+        "y": 4,
+        "label": "SCL",
+        "pin": 6,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 63,
+        "y": 68,
+        "label": "GND",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "sda": {
+        "x": 63,
+        "y": 4,
+        "label": "SDA",
+        "pin": 5,
+        "side": "top"
+      }
+    }
+  },
+  "ic.l293d": {
+    "width": 141,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "en1": {
+        "x": 18,
+        "y": 68,
+        "label": "EN1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc1": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC1",
+        "pin": 16,
+        "side": "top"
+      },
+      "in1": {
+        "x": 33,
+        "y": 68,
+        "label": "IN1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "in4": {
+        "x": 33,
+        "y": 4,
+        "label": "IN4",
+        "pin": 15,
+        "side": "top"
+      },
+      "out1": {
+        "x": 48,
+        "y": 68,
+        "label": "OUT1",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "out4": {
+        "x": 48,
+        "y": 4,
+        "label": "OUT4",
+        "pin": 14,
+        "side": "top"
+      },
+      "gnd1": {
+        "x": 63,
+        "y": 68,
+        "label": "GND1",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "gnd4": {
+        "x": 63,
+        "y": 4,
+        "label": "GND4",
+        "pin": 13,
+        "side": "top"
+      },
+      "gnd2": {
+        "x": 78,
+        "y": 68,
+        "label": "GND2",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "gnd3": {
+        "x": 78,
+        "y": 4,
+        "label": "GND3",
+        "pin": 12,
+        "side": "top"
+      },
+      "out2": {
+        "x": 93,
+        "y": 68,
+        "label": "OUT2",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "out3": {
+        "x": 93,
+        "y": 4,
+        "label": "OUT3",
+        "pin": 11,
+        "side": "top"
+      },
+      "in2": {
+        "x": 108,
+        "y": 68,
+        "label": "IN2",
+        "pin": 7,
+        "side": "bottom"
+      },
+      "in3": {
+        "x": 108,
+        "y": 4,
+        "label": "IN3",
+        "pin": 10,
+        "side": "top"
+      },
+      "vcc2": {
+        "x": 123,
+        "y": 68,
+        "label": "VCC2",
+        "pin": 8,
+        "side": "bottom"
+      },
+      "en2": {
+        "x": 123,
+        "y": 4,
+        "label": "EN2",
+        "pin": 9,
+        "side": "top"
+      }
+    }
+  },
+  "ic.l298n": {
+    "width": 152,
+    "height": 152,
+    "trim": {
+      "x": 23,
+      "y": 23,
+      "w": 822,
+      "h": 822,
+      "imgW": 868,
+      "imgH": 868
+    },
+    "ports": {
+      "vms": {
+        "x": 16,
+        "y": 142,
+        "label": "VMS"
+      },
+      "gnd": {
+        "x": 31,
+        "y": 142,
+        "label": "GND"
+      },
+      "5v": {
+        "x": 46,
+        "y": 142,
+        "label": "5V"
+      },
+      "ena": {
+        "x": 61,
+        "y": 142,
+        "label": "ENA"
+      },
+      "in1": {
+        "x": 76,
+        "y": 142,
+        "label": "IN1"
+      },
+      "in2": {
+        "x": 91,
+        "y": 142,
+        "label": "IN2"
+      },
+      "in3": {
+        "x": 106,
+        "y": 142,
+        "label": "IN3"
+      },
+      "in4": {
+        "x": 121,
+        "y": 142,
+        "label": "IN4"
+      },
+      "enb": {
+        "x": 136,
+        "y": 142,
+        "label": "ENB"
+      },
+      "out1": {
+        "x": 8,
+        "y": 42,
+        "label": "OUT1"
+      },
+      "out2": {
+        "x": 8,
+        "y": 57,
+        "label": "OUT2"
+      },
+      "out3": {
+        "x": 144,
+        "y": 42,
+        "label": "OUT3"
+      },
+      "out4": {
+        "x": 144,
+        "y": 57,
+        "label": "OUT4"
+      }
+    }
+  },
+  "ic.lm317": {
+    "width": 96,
+    "height": 104,
+    "trim": null,
+    "ports": {
+      "adj": {
+        "x": 33,
+        "y": 100,
+        "label": "ADJ"
+      },
+      "vout": {
+        "x": 48,
+        "y": 100,
+        "label": "VOUT"
+      },
+      "vin": {
+        "x": 63,
+        "y": 100,
+        "label": "VIN"
+      }
+    }
+  },
+  "ic.lm358": {
+    "width": 81,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "out1": {
+        "x": 18,
+        "y": 68,
+        "label": "OUT1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC",
+        "pin": 8,
+        "side": "top"
+      },
+      "in1_neg": {
+        "x": 33,
+        "y": 68,
+        "label": "IN1_NEG",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "out2": {
+        "x": 33,
+        "y": 4,
+        "label": "OUT2",
+        "pin": 7,
+        "side": "top"
+      },
+      "in1_pos": {
+        "x": 48,
+        "y": 68,
+        "label": "IN1_POS",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "in2_neg": {
+        "x": 48,
+        "y": 4,
+        "label": "IN2_NEG",
+        "pin": 6,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 63,
+        "y": 68,
+        "label": "GND",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "in2_pos": {
+        "x": 63,
+        "y": 4,
+        "label": "IN2_POS",
+        "pin": 5,
+        "side": "top"
+      }
+    }
+  },
+  "ic.lm393": {
+    "width": 81,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "out1": {
+        "x": 18,
+        "y": 68,
+        "label": "OUT1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC",
+        "pin": 8,
+        "side": "top"
+      },
+      "in1_neg": {
+        "x": 33,
+        "y": 68,
+        "label": "IN1_NEG",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "out2": {
+        "x": 33,
+        "y": 4,
+        "label": "OUT2",
+        "pin": 7,
+        "side": "top"
+      },
+      "in1_pos": {
+        "x": 48,
+        "y": 68,
+        "label": "IN1_POS",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "in2_neg": {
+        "x": 48,
+        "y": 4,
+        "label": "IN2_NEG",
+        "pin": 6,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 63,
+        "y": 68,
+        "label": "GND",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "in2_pos": {
+        "x": 63,
+        "y": 4,
+        "label": "IN2_POS",
+        "pin": 5,
+        "side": "top"
+      }
+    }
+  },
+  "ic.lm741": {
+    "width": 81,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "offset_n1": {
+        "x": 18,
+        "y": 68,
+        "label": "OFFSET_N1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "nc": {
+        "x": 18,
+        "y": 4,
+        "label": "NC",
+        "pin": 8,
+        "side": "top"
+      },
+      "in_neg": {
+        "x": 33,
+        "y": 68,
+        "label": "IN_NEG",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "v_pos": {
+        "x": 33,
+        "y": 4,
+        "label": "V_POS",
+        "pin": 7,
+        "side": "top"
+      },
+      "in_pos": {
+        "x": 48,
+        "y": 68,
+        "label": "IN_POS",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "out": {
+        "x": 48,
+        "y": 4,
+        "label": "OUT",
+        "pin": 6,
+        "side": "top"
+      },
+      "v_neg": {
+        "x": 63,
+        "y": 68,
+        "label": "V_NEG",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "offset_n2": {
+        "x": 63,
+        "y": 4,
+        "label": "OFFSET_N2",
+        "pin": 5,
+        "side": "top"
+      }
+    }
+  },
+  "ic.lm7805": {
+    "width": 96,
+    "height": 104,
+    "trim": null,
+    "ports": {
+      "vin": {
+        "x": 33,
+        "y": 100,
+        "label": "VIN"
+      },
+      "gnd": {
+        "x": 48,
+        "y": 100,
+        "label": "GND"
+      },
+      "vout": {
+        "x": 63,
+        "y": 100,
+        "label": "VOUT"
+      }
+    }
+  },
+  "ic.max232": {
+    "width": 141,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "c1_pos": {
+        "x": 18,
+        "y": 68,
+        "label": "C1_POS",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC",
+        "pin": 16,
+        "side": "top"
+      },
+      "v_pos": {
+        "x": 33,
+        "y": 68,
+        "label": "V_POS",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 33,
+        "y": 4,
+        "label": "GND",
+        "pin": 15,
+        "side": "top"
+      },
+      "c1_neg": {
+        "x": 48,
+        "y": 68,
+        "label": "C1_NEG",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "t1out": {
+        "x": 48,
+        "y": 4,
+        "label": "T1OUT",
+        "pin": 14,
+        "side": "top"
+      },
+      "c2_pos": {
+        "x": 63,
+        "y": 68,
+        "label": "C2_POS",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "r1in": {
+        "x": 63,
+        "y": 4,
+        "label": "R1IN",
+        "pin": 13,
+        "side": "top"
+      },
+      "c2_neg": {
+        "x": 78,
+        "y": 68,
+        "label": "C2_NEG",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "r1out": {
+        "x": 78,
+        "y": 4,
+        "label": "R1OUT",
+        "pin": 12,
+        "side": "top"
+      },
+      "v_neg": {
+        "x": 93,
+        "y": 68,
+        "label": "V_NEG",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "t1in": {
+        "x": 93,
+        "y": 4,
+        "label": "T1IN",
+        "pin": 11,
+        "side": "top"
+      },
+      "t2out": {
+        "x": 108,
+        "y": 68,
+        "label": "T2OUT",
+        "pin": 7,
+        "side": "bottom"
+      },
+      "t2in": {
+        "x": 108,
+        "y": 4,
+        "label": "T2IN",
+        "pin": 10,
+        "side": "top"
+      },
+      "r2in": {
+        "x": 123,
+        "y": 68,
+        "label": "R2IN",
+        "pin": 8,
+        "side": "bottom"
+      },
+      "r2out": {
+        "x": 123,
+        "y": 4,
+        "label": "R2OUT",
+        "pin": 9,
+        "side": "top"
+      }
+    }
+  },
+  "ic.mcp3008": {
+    "width": 141,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "ch0": {
+        "x": 18,
+        "y": 68,
+        "label": "CH0",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vdd": {
+        "x": 18,
+        "y": 4,
+        "label": "VDD",
+        "pin": 16,
+        "side": "top"
+      },
+      "ch1": {
+        "x": 33,
+        "y": 68,
+        "label": "CH1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "vref": {
+        "x": 33,
+        "y": 4,
+        "label": "VREF",
+        "pin": 15,
+        "side": "top"
+      },
+      "ch2": {
+        "x": 48,
+        "y": 68,
+        "label": "CH2",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "agnd": {
+        "x": 48,
+        "y": 4,
+        "label": "AGND",
+        "pin": 14,
+        "side": "top"
+      },
+      "ch3": {
+        "x": 63,
+        "y": 68,
+        "label": "CH3",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "clk": {
+        "x": 63,
+        "y": 4,
+        "label": "CLK",
+        "pin": 13,
+        "side": "top"
+      },
+      "ch4": {
+        "x": 78,
+        "y": 68,
+        "label": "CH4",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "dout": {
+        "x": 78,
+        "y": 4,
+        "label": "DOUT",
+        "pin": 12,
+        "side": "top"
+      },
+      "ch5": {
+        "x": 93,
+        "y": 68,
+        "label": "CH5",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "din": {
+        "x": 93,
+        "y": 4,
+        "label": "DIN",
+        "pin": 11,
+        "side": "top"
+      },
+      "ch6": {
+        "x": 108,
+        "y": 68,
+        "label": "CH6",
+        "pin": 7,
+        "side": "bottom"
+      },
+      "cs": {
+        "x": 108,
+        "y": 4,
+        "label": "CS",
+        "pin": 10,
+        "side": "top"
+      },
+      "ch7": {
+        "x": 123,
+        "y": 68,
+        "label": "CH7",
+        "pin": 8,
+        "side": "bottom"
+      },
+      "dgnd": {
+        "x": 123,
+        "y": 4,
+        "label": "DGND",
+        "pin": 9,
+        "side": "top"
+      }
+    }
+  },
+  "ic.ne555": {
+    "width": 76,
+    "height": 76,
+    "trim": {
+      "x": 2,
+      "y": 3,
+      "w": 1020,
+      "h": 1018,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 6.8,
+        "y": 0.3,
+        "label": "VCC",
+        "pin": 8,
+        "side": "top"
+      },
+      "disch": {
+        "x": 27.6,
+        "y": 0.3,
+        "label": "DISCH",
+        "pin": 7,
+        "side": "top"
+      },
+      "thresh": {
+        "x": 48.4,
+        "y": 0.3,
+        "label": "THRESH",
+        "pin": 6,
+        "side": "top"
+      },
+      "ctrl": {
+        "x": 69.1,
+        "y": 0.3,
+        "label": "CTRL",
+        "pin": 5,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 6.8,
+        "y": 75.6,
+        "label": "GND",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "trig": {
+        "x": 27.6,
+        "y": 75.6,
+        "label": "TRIG",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "out": {
+        "x": 48.4,
+        "y": 75.6,
+        "label": "OUT",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "reset": {
+        "x": 69.1,
+        "y": 75.6,
+        "label": "RESET",
+        "pin": 4,
+        "side": "bottom"
+      }
+    }
+  },
+  "ic.ne556": {
+    "width": 126,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "disch1": {
+        "x": 18,
+        "y": 68,
+        "label": "DISCH1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC",
+        "pin": 14,
+        "side": "top"
+      },
+      "thresh1": {
+        "x": 33,
+        "y": 68,
+        "label": "THRESH1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "disch2": {
+        "x": 33,
+        "y": 4,
+        "label": "DISCH2",
+        "pin": 13,
+        "side": "top"
+      },
+      "ctrl1": {
+        "x": 48,
+        "y": 68,
+        "label": "CTRL1",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "thresh2": {
+        "x": 48,
+        "y": 4,
+        "label": "THRESH2",
+        "pin": 12,
+        "side": "top"
+      },
+      "reset1": {
+        "x": 63,
+        "y": 68,
+        "label": "RESET1",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "ctrl2": {
+        "x": 63,
+        "y": 4,
+        "label": "CTRL2",
+        "pin": 11,
+        "side": "top"
+      },
+      "out1": {
+        "x": 78,
+        "y": 68,
+        "label": "OUT1",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "reset2": {
+        "x": 78,
+        "y": 4,
+        "label": "RESET2",
+        "pin": 10,
+        "side": "top"
+      },
+      "trig1": {
+        "x": 93,
+        "y": 68,
+        "label": "TRIG1",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "out2": {
+        "x": 93,
+        "y": 4,
+        "label": "OUT2",
+        "pin": 9,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 108,
+        "y": 68,
+        "label": "GND",
+        "pin": 7,
+        "side": "bottom"
+      },
+      "trig2": {
+        "x": 108,
+        "y": 4,
+        "label": "TRIG2",
+        "pin": 8,
+        "side": "top"
+      }
+    }
+  },
+  "ic.opamp": {
+    "width": 97,
+    "height": 97,
+    "trim": {
+      "x": 2,
+      "y": 3,
+      "w": 1020,
+      "h": 1018,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "positive_supply": {
+        "x": 48.5,
+        "y": 15.5,
+        "label": "POSITIVE_SUPPLY"
+      },
+      "negative_supply": {
+        "x": 48.5,
+        "y": 81.4,
+        "label": "NEGATIVE_SUPPLY"
+      },
+      "non_inverting": {
+        "x": 5.2,
+        "y": 31.2,
+        "label": "NON_INVERTING"
+      },
+      "inverting": {
+        "x": 5.2,
+        "y": 65.8,
+        "label": "INVERTING"
+      },
+      "output": {
+        "x": 96.5,
+        "y": 48.5,
+        "label": "OUTPUT"
+      }
+    }
+  },
+  "ic.pcf8574": {
+    "width": 141,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "a0": {
+        "x": 18,
+        "y": 68,
+        "label": "A0",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 18,
+        "y": 4,
+        "label": "VCC",
+        "pin": 16,
+        "side": "top"
+      },
+      "a1": {
+        "x": 33,
+        "y": 68,
+        "label": "A1",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "sda": {
+        "x": 33,
+        "y": 4,
+        "label": "SDA",
+        "pin": 15,
+        "side": "top"
+      },
+      "a2": {
+        "x": 48,
+        "y": 68,
+        "label": "A2",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "scl": {
+        "x": 48,
+        "y": 4,
+        "label": "SCL",
+        "pin": 14,
+        "side": "top"
+      },
+      "p0": {
+        "x": 63,
+        "y": 68,
+        "label": "P0",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "int_pin": {
+        "x": 63,
+        "y": 4,
+        "label": "INT_PIN",
+        "pin": 13,
+        "side": "top"
+      },
+      "p1": {
+        "x": 78,
+        "y": 68,
+        "label": "P1",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "p7": {
+        "x": 78,
+        "y": 4,
+        "label": "P7",
+        "pin": 12,
+        "side": "top"
+      },
+      "p2": {
+        "x": 93,
+        "y": 68,
+        "label": "P2",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "p6": {
+        "x": 93,
+        "y": 4,
+        "label": "P6",
+        "pin": 11,
+        "side": "top"
+      },
+      "p3": {
+        "x": 108,
+        "y": 68,
+        "label": "P3",
+        "pin": 7,
+        "side": "bottom"
+      },
+      "p5": {
+        "x": 108,
+        "y": 4,
+        "label": "P5",
+        "pin": 10,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 123,
+        "y": 68,
+        "label": "GND",
+        "pin": 8,
+        "side": "bottom"
+      },
+      "p4": {
+        "x": 123,
+        "y": 4,
+        "label": "P4",
+        "pin": 9,
+        "side": "top"
+      }
+    }
+  },
+  "ic.ram": {
+    "width": 144,
+    "height": 66,
+    "trim": {
+      "x": 2,
+      "y": 277,
+      "w": 1020,
+      "h": 470,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "addr": {
+        "x": 44.1,
+        "y": 58,
+        "label": "ADDR"
+      },
+      "data": {
+        "x": 62.7,
+        "y": 58,
+        "label": "DATA"
+      },
+      "we": {
+        "x": 81.3,
+        "y": 58,
+        "label": "WE"
+      },
+      "cs": {
+        "x": 99.9,
+        "y": 58,
+        "label": "CS"
+      }
+    }
+  },
+  "ic.timer_555": {
+    "width": 76,
+    "height": 76,
+    "trim": {
+      "x": 2,
+      "y": 3,
+      "w": 1020,
+      "h": 1018,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 6.8,
+        "y": 0.3,
+        "label": "VCC",
+        "pin": 8,
+        "side": "top"
+      },
+      "disch": {
+        "x": 27.6,
+        "y": 0.3,
+        "label": "DISCH",
+        "pin": 7,
+        "side": "top"
+      },
+      "thresh": {
+        "x": 48.4,
+        "y": 0.3,
+        "label": "THRESH",
+        "pin": 6,
+        "side": "top"
+      },
+      "ctrl": {
+        "x": 69.1,
+        "y": 0.3,
+        "label": "CTRL",
+        "pin": 5,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 6.8,
+        "y": 75.6,
+        "label": "GND",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "trig": {
+        "x": 27.6,
+        "y": 75.6,
+        "label": "TRIG",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "out": {
+        "x": 48.4,
+        "y": 75.6,
+        "label": "OUT",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "reset": {
+        "x": 69.1,
+        "y": 75.6,
+        "label": "RESET",
+        "pin": 4,
+        "side": "bottom"
+      }
+    }
+  },
+  "ic.tl072": {
+    "width": 81,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "out1": {
+        "x": 18,
+        "y": 68,
+        "label": "OUT1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "v_pos": {
+        "x": 18,
+        "y": 4,
+        "label": "V_POS",
+        "pin": 8,
+        "side": "top"
+      },
+      "in1_neg": {
+        "x": 33,
+        "y": 68,
+        "label": "IN1_NEG",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "out2": {
+        "x": 33,
+        "y": 4,
+        "label": "OUT2",
+        "pin": 7,
+        "side": "top"
+      },
+      "in1_pos": {
+        "x": 48,
+        "y": 68,
+        "label": "IN1_POS",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "in2_neg": {
+        "x": 48,
+        "y": 4,
+        "label": "IN2_NEG",
+        "pin": 6,
+        "side": "top"
+      },
+      "v_neg": {
+        "x": 63,
+        "y": 68,
+        "label": "V_NEG",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "in2_pos": {
+        "x": 63,
+        "y": 4,
+        "label": "IN2_POS",
+        "pin": 5,
+        "side": "top"
+      }
+    }
+  },
+  "ic.uln2003": {
+    "width": 141,
+    "height": 72,
+    "trim": null,
+    "ports": {
+      "in1": {
+        "x": 18,
+        "y": 68,
+        "label": "IN1",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "out1": {
+        "x": 18,
+        "y": 4,
+        "label": "OUT1",
+        "pin": 16,
+        "side": "top"
+      },
+      "in2": {
+        "x": 33,
+        "y": 68,
+        "label": "IN2",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "out2": {
+        "x": 33,
+        "y": 4,
+        "label": "OUT2",
+        "pin": 15,
+        "side": "top"
+      },
+      "in3": {
+        "x": 48,
+        "y": 68,
+        "label": "IN3",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "out3": {
+        "x": 48,
+        "y": 4,
+        "label": "OUT3",
+        "pin": 14,
+        "side": "top"
+      },
+      "in4": {
+        "x": 63,
+        "y": 68,
+        "label": "IN4",
+        "pin": 4,
+        "side": "bottom"
+      },
+      "out4": {
+        "x": 63,
+        "y": 4,
+        "label": "OUT4",
+        "pin": 13,
+        "side": "top"
+      },
+      "in5": {
+        "x": 78,
+        "y": 68,
+        "label": "IN5",
+        "pin": 5,
+        "side": "bottom"
+      },
+      "out5": {
+        "x": 78,
+        "y": 4,
+        "label": "OUT5",
+        "pin": 12,
+        "side": "top"
+      },
+      "in6": {
+        "x": 93,
+        "y": 68,
+        "label": "IN6",
+        "pin": 6,
+        "side": "bottom"
+      },
+      "out6": {
+        "x": 93,
+        "y": 4,
+        "label": "OUT6",
+        "pin": 11,
+        "side": "top"
+      },
+      "in7": {
+        "x": 108,
+        "y": 68,
+        "label": "IN7",
+        "pin": 7,
+        "side": "bottom"
+      },
+      "out7": {
+        "x": 108,
+        "y": 4,
+        "label": "OUT7",
+        "pin": 10,
+        "side": "top"
+      },
+      "gnd": {
+        "x": 123,
+        "y": 68,
+        "label": "GND",
+        "pin": 8,
+        "side": "bottom"
+      },
+      "com": {
+        "x": 123,
+        "y": 4,
+        "label": "COM",
+        "pin": 9,
+        "side": "top"
+      }
+    }
+  },
+  "instrument.ammeter": {
+    "width": 96,
+    "height": 113,
+    "trim": {
+      "x": 78,
+      "y": 2,
+      "w": 868,
+      "h": 1020,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "positive": {
+        "x": 37.9,
+        "y": 106.4,
+        "label": "POSITIVE"
+      },
+      "negative": {
+        "x": 57.8,
+        "y": 106.4,
+        "label": "NEGATIVE"
+      }
+    }
+  },
+  "instrument.voltmeter": {
+    "width": 96,
+    "height": 113,
+    "trim": {
+      "x": 78,
+      "y": 2,
+      "w": 868,
+      "h": 1020,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "positive": {
+        "x": 37.9,
+        "y": 106.4,
+        "label": "POSITIVE"
+      },
+      "negative": {
+        "x": 57.8,
+        "y": 106.4,
+        "label": "NEGATIVE"
+      }
+    }
+  },
+  "interface.uart": {
+    "width": 144,
+    "height": 55,
+    "trim": {
+      "x": 2,
+      "y": 318,
+      "w": 1020,
+      "h": 388,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "tx": {
+        "x": 40.8,
+        "y": 47.8,
+        "label": "TX"
+      },
+      "rx": {
+        "x": 61.6,
+        "y": 47.8,
+        "label": "RX"
+      },
+      "vcc": {
+        "x": 82.4,
+        "y": 47.8,
+        "label": "VCC"
+      },
+      "gnd": {
+        "x": 103.2,
+        "y": 47.8,
+        "label": "GND"
+      }
+    }
+  },
+  "logic.d_flipflop": {
+    "width": 132,
+    "height": 63,
+    "trim": {
+      "x": 2,
+      "y": 267,
+      "w": 1020,
+      "h": 490,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "d": {
+        "x": 37.4,
+        "y": 55.1,
+        "label": "D"
+      },
+      "clk": {
+        "x": 56.5,
+        "y": 55.1,
+        "label": "CLK"
+      },
+      "q": {
+        "x": 75.5,
+        "y": 55.1,
+        "label": "Q"
+      },
+      "q_bar": {
+        "x": 94.6,
+        "y": 55.1,
+        "label": "Q_BAR"
+      }
+    }
+  },
+  "mcu.arduino_mega": {
+    "width": 460,
+    "height": 228,
+    "trim": {
+      "x": 101,
+      "y": 308,
+      "w": 822,
+      "h": 408,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "scl": {
+        "x": 24,
+        "y": 44,
+        "label": "SCL",
+        "role": "digital",
+        "side": "top"
+      },
+      "sda": {
+        "x": 39,
+        "y": 44,
+        "label": "SDA",
+        "role": "digital",
+        "side": "top"
+      },
+      "aref": {
+        "x": 54,
+        "y": 44,
+        "label": "AREF",
+        "role": "control",
+        "side": "top"
+      },
+      "gnd2": {
+        "x": 69,
+        "y": 44,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "d13": {
+        "x": 84,
+        "y": 44,
+        "label": "D13",
+        "role": "digital",
+        "side": "top"
+      },
+      "d12": {
+        "x": 99,
+        "y": 44,
+        "label": "D12",
+        "role": "digital",
+        "side": "top"
+      },
+      "d11": {
+        "x": 114,
+        "y": 44,
+        "label": "D11",
+        "role": "digital",
+        "side": "top"
+      },
+      "d10": {
+        "x": 129,
+        "y": 44,
+        "label": "D10",
+        "role": "digital",
+        "side": "top"
+      },
+      "d9": {
+        "x": 144,
+        "y": 44,
+        "label": "D9",
+        "role": "digital",
+        "side": "top"
+      },
+      "d8": {
+        "x": 159,
+        "y": 44,
+        "label": "D8",
+        "role": "digital",
+        "side": "top"
+      },
+      "d7": {
+        "x": 174,
+        "y": 44,
+        "label": "D7",
+        "role": "digital",
+        "side": "top"
+      },
+      "d6": {
+        "x": 189,
+        "y": 44,
+        "label": "D6",
+        "role": "digital",
+        "side": "top"
+      },
+      "d5": {
+        "x": 204,
+        "y": 44,
+        "label": "D5",
+        "role": "digital",
+        "side": "top"
+      },
+      "d4": {
+        "x": 219,
+        "y": 44,
+        "label": "D4",
+        "role": "digital",
+        "side": "top"
+      },
+      "d3": {
+        "x": 234,
+        "y": 44,
+        "label": "D3",
+        "role": "digital",
+        "side": "top"
+      },
+      "d2": {
+        "x": 249,
+        "y": 44,
+        "label": "D2",
+        "role": "digital",
+        "side": "top"
+      },
+      "d1": {
+        "x": 264,
+        "y": 44,
+        "label": "D1",
+        "role": "digital",
+        "side": "top"
+      },
+      "d0": {
+        "x": 279,
+        "y": 44,
+        "label": "D0",
+        "role": "digital",
+        "side": "top"
+      },
+      "d14": {
+        "x": 294,
+        "y": 44,
+        "label": "D14",
+        "role": "digital",
+        "side": "top"
+      },
+      "d15": {
+        "x": 309,
+        "y": 44,
+        "label": "D15",
+        "role": "digital",
+        "side": "top"
+      },
+      "d16": {
+        "x": 324,
+        "y": 44,
+        "label": "D16",
+        "role": "digital",
+        "side": "top"
+      },
+      "d17": {
+        "x": 339,
+        "y": 44,
+        "label": "D17",
+        "role": "digital",
+        "side": "top"
+      },
+      "d18": {
+        "x": 354,
+        "y": 44,
+        "label": "D18",
+        "role": "digital",
+        "side": "top"
+      },
+      "d19": {
+        "x": 369,
+        "y": 44,
+        "label": "D19",
+        "role": "digital",
+        "side": "top"
+      },
+      "d20": {
+        "x": 384,
+        "y": 44,
+        "label": "D20",
+        "role": "digital",
+        "side": "top"
+      },
+      "d21": {
+        "x": 399,
+        "y": 44,
+        "label": "D21",
+        "role": "digital",
+        "side": "top"
+      },
+      "3v3": {
+        "x": 24,
+        "y": 184,
+        "label": "3.3V",
+        "role": "power",
+        "side": "bottom"
+      },
+      "5v": {
+        "x": 39,
+        "y": 184,
+        "label": "5V",
+        "role": "power",
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 54,
+        "y": 184,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gnd1": {
+        "x": 69,
+        "y": 184,
+        "label": "GND1",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "vin": {
+        "x": 84,
+        "y": 184,
+        "label": "VIN",
+        "role": "power",
+        "side": "bottom"
+      },
+      "a0": {
+        "x": 99,
+        "y": 184,
+        "label": "A0",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a1": {
+        "x": 114,
+        "y": 184,
+        "label": "A1",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a2": {
+        "x": 129,
+        "y": 184,
+        "label": "A2",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a3": {
+        "x": 144,
+        "y": 184,
+        "label": "A3",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a4": {
+        "x": 159,
+        "y": 184,
+        "label": "A4",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a5": {
+        "x": 174,
+        "y": 184,
+        "label": "A5",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a6": {
+        "x": 189,
+        "y": 184,
+        "label": "A6",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a7": {
+        "x": 204,
+        "y": 184,
+        "label": "A7",
+        "role": "analog",
+        "side": "bottom"
+      }
+    }
+  },
+  "mcu.arduino_nano": {
+    "width": 258,
+    "height": 101,
+    "trim": {
+      "x": 101,
+      "y": 351,
+      "w": 822,
+      "h": 322,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "d12": {
+        "x": 33.2,
+        "y": 7.5,
+        "label": "D12",
+        "role": "digital",
+        "side": "top"
+      },
+      "d11": {
+        "x": 47.3,
+        "y": 7.5,
+        "label": "D11",
+        "role": "digital",
+        "side": "top"
+      },
+      "d10": {
+        "x": 61.4,
+        "y": 7.5,
+        "label": "D10",
+        "role": "digital",
+        "side": "top"
+      },
+      "d9": {
+        "x": 75.6,
+        "y": 7.4,
+        "label": "D9",
+        "role": "digital",
+        "side": "top"
+      },
+      "d8": {
+        "x": 89.8,
+        "y": 7.4,
+        "label": "D8",
+        "role": "digital",
+        "side": "top"
+      },
+      "d7": {
+        "x": 103.9,
+        "y": 7.4,
+        "label": "D7",
+        "role": "digital",
+        "side": "top"
+      },
+      "d6": {
+        "x": 118,
+        "y": 7.4,
+        "label": "D6",
+        "role": "digital",
+        "side": "top"
+      },
+      "d5": {
+        "x": 132.3,
+        "y": 7.5,
+        "label": "D5",
+        "role": "digital",
+        "side": "top"
+      },
+      "d4": {
+        "x": 146.4,
+        "y": 7.5,
+        "label": "D4",
+        "role": "digital",
+        "side": "top"
+      },
+      "d3": {
+        "x": 160.5,
+        "y": 7.5,
+        "label": "D3",
+        "role": "digital",
+        "side": "top"
+      },
+      "d2": {
+        "x": 174.6,
+        "y": 7.5,
+        "label": "D2",
+        "role": "digital",
+        "side": "top"
+      },
+      "gnd2": {
+        "x": 188.8,
+        "y": 7.5,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "rst2": {
+        "x": 202.9,
+        "y": 7.5,
+        "label": "RST",
+        "role": "control",
+        "side": "top"
+      },
+      "d0": {
+        "x": 217,
+        "y": 7.5,
+        "label": "RX0",
+        "role": "digital",
+        "side": "top"
+      },
+      "d1": {
+        "x": 231.1,
+        "y": 7.5,
+        "label": "TX1",
+        "role": "digital",
+        "side": "top"
+      },
+      "d13": {
+        "x": 33.1,
+        "y": 92.3,
+        "label": "D13",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "3v3": {
+        "x": 47.3,
+        "y": 92.3,
+        "label": "3V3",
+        "role": "power",
+        "side": "bottom"
+      },
+      "aref": {
+        "x": 61.4,
+        "y": 92.3,
+        "label": "REF",
+        "role": "control",
+        "side": "bottom"
+      },
+      "a0": {
+        "x": 75.6,
+        "y": 92.2,
+        "label": "A0",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a1": {
+        "x": 89.7,
+        "y": 92.2,
+        "label": "A1",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a2": {
+        "x": 103.9,
+        "y": 92.3,
+        "label": "A2",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a3": {
+        "x": 118,
+        "y": 92.2,
+        "label": "A3",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a4": {
+        "x": 132.2,
+        "y": 92.3,
+        "label": "A4",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a5": {
+        "x": 146.3,
+        "y": 92.3,
+        "label": "A5",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a6": {
+        "x": 160.5,
+        "y": 92.3,
+        "label": "A6",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "a7": {
+        "x": 174.6,
+        "y": 92.3,
+        "label": "A7",
+        "role": "analog",
+        "side": "bottom"
+      },
+      "5v": {
+        "x": 188.8,
+        "y": 92.3,
+        "label": "5V",
+        "role": "power",
+        "side": "bottom"
+      },
+      "reset": {
+        "x": 202.9,
+        "y": 92.3,
+        "label": "RST",
+        "role": "control",
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 217,
+        "y": 92.3,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "vin": {
+        "x": 231.2,
+        "y": 92.3,
+        "label": "VIN",
+        "role": "power",
+        "side": "bottom"
+      }
+    }
+  },
+  "mcu.arduino_uno": {
+    "width": 360,
+    "height": 256,
+    "trim": {
+      "x": 101,
+      "y": 220,
+      "w": 822,
+      "h": 584,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "scl": {
+        "x": 93,
+        "y": 57.3,
+        "label": "SCL"
+      },
+      "sda": {
+        "x": 108,
+        "y": 57.3,
+        "label": "SDA"
+      },
+      "aref": {
+        "x": 123,
+        "y": 57.3,
+        "label": "AREF"
+      },
+      "gnd2": {
+        "x": 138,
+        "y": 57.3,
+        "label": "GND2"
+      },
+      "d13": {
+        "x": 153,
+        "y": 57.3,
+        "label": "D13"
+      },
+      "d12": {
+        "x": 168,
+        "y": 57.3,
+        "label": "D12"
+      },
+      "d11": {
+        "x": 183,
+        "y": 57.3,
+        "label": "D11"
+      },
+      "d10": {
+        "x": 198,
+        "y": 57.3,
+        "label": "D10"
+      },
+      "d9": {
+        "x": 213,
+        "y": 57.3,
+        "label": "D9"
+      },
+      "d8": {
+        "x": 228,
+        "y": 57.3,
+        "label": "D8"
+      },
+      "d7": {
+        "x": 243,
+        "y": 57.3,
+        "label": "D7"
+      },
+      "d6": {
+        "x": 258,
+        "y": 57.3,
+        "label": "D6"
+      },
+      "d5": {
+        "x": 273,
+        "y": 57.3,
+        "label": "D5"
+      },
+      "d4": {
+        "x": 288,
+        "y": 57.3,
+        "label": "D4"
+      },
+      "d3": {
+        "x": 303,
+        "y": 57.3,
+        "label": "D3"
+      },
+      "d2": {
+        "x": 318,
+        "y": 57.3,
+        "label": "D2"
+      },
+      "d1": {
+        "x": 333,
+        "y": 57.3,
+        "label": "D1"
+      },
+      "d0": {
+        "x": 348,
+        "y": 57.3,
+        "label": "D0"
+      },
+      "ioref": {
+        "x": 123,
+        "y": 197.5,
+        "label": "IOREF"
+      },
+      "reset": {
+        "x": 138,
+        "y": 197.5,
+        "label": "RESET"
+      },
+      "3v3": {
+        "x": 153,
+        "y": 197.5,
+        "label": "3V3"
+      },
+      "5v": {
+        "x": 168,
+        "y": 197.5,
+        "label": "5V"
+      },
+      "gnd": {
+        "x": 183,
+        "y": 197.5,
+        "label": "GND"
+      },
+      "gnd1": {
+        "x": 198,
+        "y": 197.5,
+        "label": "GND1"
+      },
+      "vin": {
+        "x": 213,
+        "y": 197.5,
+        "label": "VIN"
+      },
+      "a0": {
+        "x": 243,
+        "y": 197.5,
+        "label": "A0"
+      },
+      "a1": {
+        "x": 258,
+        "y": 197.5,
+        "label": "A1"
+      },
+      "a2": {
+        "x": 273,
+        "y": 197.5,
+        "label": "A2"
+      },
+      "a3": {
+        "x": 288,
+        "y": 197.5,
+        "label": "A3"
+      },
+      "a4": {
+        "x": 303,
+        "y": 197.5,
+        "label": "A4"
+      },
+      "a5": {
+        "x": 318,
+        "y": 197.5,
+        "label": "A5"
+      }
+    }
+  },
+  "mcu.esp32": {
+    "width": 258,
+    "height": 139,
+    "trim": {
+      "x": 101,
+      "y": 291,
+      "w": 822,
+      "h": 442,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "3v3": {
+        "x": 60.9,
+        "y": 6.9,
+        "label": "3V3",
+        "role": "power",
+        "side": "top"
+      },
+      "en": {
+        "x": 73.1,
+        "y": 6.9,
+        "label": "EN",
+        "role": "control",
+        "side": "top"
+      },
+      "a0": {
+        "x": 85.6,
+        "y": 6.9,
+        "label": "VP",
+        "role": "analog",
+        "side": "top"
+      },
+      "vn": {
+        "x": 98,
+        "y": 6.9,
+        "label": "VN",
+        "role": "analog",
+        "side": "top"
+      },
+      "gpio34": {
+        "x": 110.4,
+        "y": 6.9,
+        "label": "34",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio35": {
+        "x": 122.7,
+        "y": 6.9,
+        "label": "35",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio32": {
+        "x": 135.1,
+        "y": 6.9,
+        "label": "32",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio33": {
+        "x": 147.5,
+        "y": 6.9,
+        "label": "33",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio25": {
+        "x": 160,
+        "y": 6.9,
+        "label": "25",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio26": {
+        "x": 172.3,
+        "y": 6.9,
+        "label": "26",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio27": {
+        "x": 184.7,
+        "y": 6.9,
+        "label": "27",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio14": {
+        "x": 197.1,
+        "y": 6.9,
+        "label": "14",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio12": {
+        "x": 209.4,
+        "y": 6.8,
+        "label": "12",
+        "role": "digital",
+        "side": "top"
+      },
+      "gnd": {
+        "x": 221.9,
+        "y": 6.9,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "gpio13": {
+        "x": 234.2,
+        "y": 6.9,
+        "label": "13",
+        "role": "digital",
+        "side": "top"
+      },
+      "vin": {
+        "x": 60.9,
+        "y": 131.2,
+        "label": "VIN",
+        "role": "power",
+        "side": "bottom"
+      },
+      "gnd2": {
+        "x": 73.1,
+        "y": 131.1,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gpio23": {
+        "x": 85.6,
+        "y": 131.1,
+        "label": "23",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio22": {
+        "x": 98,
+        "y": 131.2,
+        "label": "22",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "tx0": {
+        "x": 110.4,
+        "y": 131.1,
+        "label": "TX0",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "rx0": {
+        "x": 122.7,
+        "y": 131.1,
+        "label": "RX0",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio21": {
+        "x": 135.1,
+        "y": 131.1,
+        "label": "21",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio19": {
+        "x": 147.5,
+        "y": 131.1,
+        "label": "19",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio18": {
+        "x": 160,
+        "y": 131.1,
+        "label": "18",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio5": {
+        "x": 172.3,
+        "y": 131.1,
+        "label": "5",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "tx2": {
+        "x": 184.7,
+        "y": 131.1,
+        "label": "TX2",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "rx2": {
+        "x": 197.1,
+        "y": 131.1,
+        "label": "RX2",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio4": {
+        "x": 209.4,
+        "y": 131,
+        "label": "4",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio2": {
+        "x": 221.9,
+        "y": 131.1,
+        "label": "2",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio15": {
+        "x": 234.2,
+        "y": 131.1,
+        "label": "15",
+        "role": "digital",
+        "side": "bottom"
+      }
+    }
+  },
+  "mcu.esp32_nodemcu": {
+    "width": 318,
+    "height": 162,
+    "trim": {
+      "x": 101,
+      "y": 303,
+      "w": 822,
+      "h": 418,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "a0": {
+        "x": 18.2,
+        "y": 8,
+        "label": "A0",
+        "role": "analog",
+        "side": "top"
+      },
+      "vp": {
+        "x": 34.2,
+        "y": 8.1,
+        "label": "VP",
+        "role": "analog",
+        "side": "top"
+      },
+      "vn": {
+        "x": 50.3,
+        "y": 8,
+        "label": "VN",
+        "role": "analog",
+        "side": "top"
+      },
+      "gpio10": {
+        "x": 66.3,
+        "y": 8.1,
+        "label": "G10",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio9": {
+        "x": 82.4,
+        "y": 8,
+        "label": "G9",
+        "role": "digital",
+        "side": "top"
+      },
+      "sd1": {
+        "x": 98.4,
+        "y": 8.1,
+        "label": "SD1",
+        "role": "digital",
+        "side": "top"
+      },
+      "sd0": {
+        "x": 114.5,
+        "y": 8.1,
+        "label": "SD0",
+        "role": "digital",
+        "side": "top"
+      },
+      "clk": {
+        "x": 130.4,
+        "y": 8,
+        "label": "CLK",
+        "role": "digital",
+        "side": "top"
+      },
+      "gnd": {
+        "x": 146.6,
+        "y": 8.1,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "3v3": {
+        "x": 162.5,
+        "y": 8,
+        "label": "3V3",
+        "role": "power",
+        "side": "top"
+      },
+      "en": {
+        "x": 178.7,
+        "y": 8.1,
+        "label": "EN",
+        "role": "control",
+        "side": "top"
+      },
+      "gpio16": {
+        "x": 194.6,
+        "y": 8,
+        "label": "G16",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio5": {
+        "x": 210.8,
+        "y": 8,
+        "label": "G5",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio4": {
+        "x": 226.7,
+        "y": 8,
+        "label": "G4",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio0": {
+        "x": 242.9,
+        "y": 8,
+        "label": "G0",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio2": {
+        "x": 258.8,
+        "y": 8.1,
+        "label": "G2",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio14": {
+        "x": 274.8,
+        "y": 8.1,
+        "label": "G14",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio12": {
+        "x": 290.9,
+        "y": 8.1,
+        "label": "G12",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio13": {
+        "x": 307,
+        "y": 8.1,
+        "label": "G13",
+        "role": "digital",
+        "side": "top"
+      },
+      "5v": {
+        "x": 18.2,
+        "y": 152.6,
+        "label": "5V",
+        "role": "power",
+        "side": "bottom"
+      },
+      "gnd2": {
+        "x": 34.2,
+        "y": 152.7,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gnd3": {
+        "x": 50.3,
+        "y": 152.6,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gpio15": {
+        "x": 66.3,
+        "y": 152.6,
+        "label": "G15",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "rx0": {
+        "x": 82.4,
+        "y": 152.6,
+        "label": "RX0",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "tx0": {
+        "x": 98.4,
+        "y": 152.6,
+        "label": "TX0",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio17": {
+        "x": 114.5,
+        "y": 152.6,
+        "label": "G17",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio18": {
+        "x": 130.4,
+        "y": 152.6,
+        "label": "G18",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio19": {
+        "x": 146.6,
+        "y": 152.6,
+        "label": "G19",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio21": {
+        "x": 162.5,
+        "y": 152.6,
+        "label": "G21",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio22": {
+        "x": 178.6,
+        "y": 152.6,
+        "label": "G22",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio23": {
+        "x": 194.6,
+        "y": 152.6,
+        "label": "G23",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio25": {
+        "x": 210.8,
+        "y": 152.6,
+        "label": "G25",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio26": {
+        "x": 226.7,
+        "y": 152.6,
+        "label": "G26",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio27": {
+        "x": 242.8,
+        "y": 152.6,
+        "label": "G27",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio32": {
+        "x": 258.8,
+        "y": 152.6,
+        "label": "G32",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio33": {
+        "x": 274.8,
+        "y": 152.6,
+        "label": "G33",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio34": {
+        "x": 290.9,
+        "y": 152.6,
+        "label": "G34",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio35": {
+        "x": 307,
+        "y": 152.7,
+        "label": "G35",
+        "role": "digital",
+        "side": "bottom"
+      }
+    }
+  },
+  "mcu.esp32_s3": {
+    "width": 363,
+    "height": 132,
+    "trim": {
+      "x": 101,
+      "y": 362,
+      "w": 822,
+      "h": 300,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "3v3": {
+        "x": 44.8,
+        "y": 6.3,
+        "label": "3V3",
+        "role": "power",
+        "side": "top"
+      },
+      "3v3_2": {
+        "x": 58,
+        "y": 6.4,
+        "label": "3V3",
+        "role": "power",
+        "side": "top"
+      },
+      "rst": {
+        "x": 71.1,
+        "y": 6.3,
+        "label": "RST",
+        "role": "control",
+        "side": "top"
+      },
+      "a0": {
+        "x": 84.3,
+        "y": 6.3,
+        "label": "A0",
+        "role": "analog",
+        "side": "top"
+      },
+      "gpio0": {
+        "x": 97.6,
+        "y": 6.3,
+        "label": "G0",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio1": {
+        "x": 110.6,
+        "y": 6.4,
+        "label": "G1",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio2": {
+        "x": 123.7,
+        "y": 6.3,
+        "label": "G2",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio3": {
+        "x": 136.9,
+        "y": 6.3,
+        "label": "G3",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio4": {
+        "x": 150.1,
+        "y": 6.3,
+        "label": "G4",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio5": {
+        "x": 163.2,
+        "y": 6.3,
+        "label": "G5",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio6": {
+        "x": 176.4,
+        "y": 6.4,
+        "label": "G6",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio7": {
+        "x": 189.4,
+        "y": 6.3,
+        "label": "G7",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio8": {
+        "x": 202.7,
+        "y": 6.3,
+        "label": "G8",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio9": {
+        "x": 215.9,
+        "y": 6.3,
+        "label": "G9",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio10": {
+        "x": 228.9,
+        "y": 6.4,
+        "label": "G10",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio11": {
+        "x": 242,
+        "y": 6.3,
+        "label": "G11",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio12": {
+        "x": 255.2,
+        "y": 6.3,
+        "label": "G12",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio13": {
+        "x": 268.5,
+        "y": 6.3,
+        "label": "G13",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio14": {
+        "x": 281.5,
+        "y": 6.3,
+        "label": "G14",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio15": {
+        "x": 294.7,
+        "y": 6.4,
+        "label": "G15",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio16": {
+        "x": 307.8,
+        "y": 6.3,
+        "label": "G16",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio17": {
+        "x": 321,
+        "y": 6.3,
+        "label": "G17",
+        "role": "digital",
+        "side": "top"
+      },
+      "5v": {
+        "x": 44.8,
+        "y": 124.2,
+        "label": "5V",
+        "role": "power",
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 58,
+        "y": 124.3,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gnd2": {
+        "x": 71.1,
+        "y": 124.2,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gnd3": {
+        "x": 84.3,
+        "y": 124.2,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "rx0": {
+        "x": 97.6,
+        "y": 124.2,
+        "label": "RX0",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "tx0": {
+        "x": 110.6,
+        "y": 124.3,
+        "label": "TX0",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio18": {
+        "x": 123.7,
+        "y": 124.2,
+        "label": "G18",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio19": {
+        "x": 136.9,
+        "y": 124.2,
+        "label": "G19",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio20": {
+        "x": 150.1,
+        "y": 124.2,
+        "label": "G20",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio21": {
+        "x": 163.2,
+        "y": 124.2,
+        "label": "G21",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio35": {
+        "x": 176.4,
+        "y": 124.3,
+        "label": "G35",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio36": {
+        "x": 189.4,
+        "y": 124.2,
+        "label": "G36",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio37": {
+        "x": 202.7,
+        "y": 124.2,
+        "label": "G37",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio38": {
+        "x": 215.9,
+        "y": 124.2,
+        "label": "G38",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio39": {
+        "x": 228.9,
+        "y": 124.3,
+        "label": "G39",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio40": {
+        "x": 242,
+        "y": 124.2,
+        "label": "G40",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio41": {
+        "x": 255.2,
+        "y": 124.2,
+        "label": "G41",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio42": {
+        "x": 268.5,
+        "y": 124.2,
+        "label": "G42",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio45": {
+        "x": 281.5,
+        "y": 124.2,
+        "label": "G45",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio46": {
+        "x": 294.7,
+        "y": 124.3,
+        "label": "G46",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio47": {
+        "x": 307.8,
+        "y": 124.2,
+        "label": "G47",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio48": {
+        "x": 321,
+        "y": 124.2,
+        "label": "G48",
+        "role": "digital",
+        "side": "bottom"
+      }
+    }
+  },
+  "mcu.esp8266": {
+    "width": 318,
+    "height": 162,
+    "trim": {
+      "x": 101,
+      "y": 303,
+      "w": 822,
+      "h": 418,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "a0": {
+        "x": 18.2,
+        "y": 8,
+        "label": "A0",
+        "role": "analog",
+        "side": "top"
+      },
+      "vp": {
+        "x": 34.2,
+        "y": 8.1,
+        "label": "VP",
+        "role": "analog",
+        "side": "top"
+      },
+      "vn": {
+        "x": 50.3,
+        "y": 8,
+        "label": "VN",
+        "role": "analog",
+        "side": "top"
+      },
+      "gpio10": {
+        "x": 66.3,
+        "y": 8.1,
+        "label": "G10",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio9": {
+        "x": 82.4,
+        "y": 8,
+        "label": "G9",
+        "role": "digital",
+        "side": "top"
+      },
+      "sd1": {
+        "x": 98.4,
+        "y": 8.1,
+        "label": "SD1",
+        "role": "digital",
+        "side": "top"
+      },
+      "sd0": {
+        "x": 114.5,
+        "y": 8.1,
+        "label": "SD0",
+        "role": "digital",
+        "side": "top"
+      },
+      "clk": {
+        "x": 130.4,
+        "y": 8,
+        "label": "CLK",
+        "role": "digital",
+        "side": "top"
+      },
+      "gnd": {
+        "x": 146.6,
+        "y": 8.1,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "3v3": {
+        "x": 162.5,
+        "y": 8,
+        "label": "3V3",
+        "role": "power",
+        "side": "top"
+      },
+      "en": {
+        "x": 178.7,
+        "y": 8.1,
+        "label": "EN",
+        "role": "control",
+        "side": "top"
+      },
+      "gpio16": {
+        "x": 194.6,
+        "y": 8,
+        "label": "G16",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio5": {
+        "x": 210.8,
+        "y": 8,
+        "label": "G5",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio4": {
+        "x": 226.7,
+        "y": 8,
+        "label": "G4",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio0": {
+        "x": 242.9,
+        "y": 8,
+        "label": "G0",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio2": {
+        "x": 258.8,
+        "y": 8.1,
+        "label": "G2",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio14": {
+        "x": 274.8,
+        "y": 8.1,
+        "label": "G14",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio12": {
+        "x": 290.9,
+        "y": 8.1,
+        "label": "G12",
+        "role": "digital",
+        "side": "top"
+      },
+      "gpio13": {
+        "x": 307,
+        "y": 8.1,
+        "label": "G13",
+        "role": "digital",
+        "side": "top"
+      },
+      "5v": {
+        "x": 18.2,
+        "y": 152.6,
+        "label": "5V",
+        "role": "power",
+        "side": "bottom"
+      },
+      "gnd2": {
+        "x": 34.2,
+        "y": 152.7,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gnd3": {
+        "x": 50.3,
+        "y": 152.6,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gpio15": {
+        "x": 66.3,
+        "y": 152.6,
+        "label": "G15",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "rx0": {
+        "x": 82.4,
+        "y": 152.6,
+        "label": "RX0",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "tx0": {
+        "x": 98.4,
+        "y": 152.6,
+        "label": "TX0",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio17": {
+        "x": 114.5,
+        "y": 152.6,
+        "label": "G17",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio18": {
+        "x": 130.4,
+        "y": 152.6,
+        "label": "G18",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio19": {
+        "x": 146.6,
+        "y": 152.6,
+        "label": "G19",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio21": {
+        "x": 162.5,
+        "y": 152.6,
+        "label": "G21",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio22": {
+        "x": 178.6,
+        "y": 152.6,
+        "label": "G22",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio23": {
+        "x": 194.6,
+        "y": 152.6,
+        "label": "G23",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio25": {
+        "x": 210.8,
+        "y": 152.6,
+        "label": "G25",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio26": {
+        "x": 226.7,
+        "y": 152.6,
+        "label": "G26",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio27": {
+        "x": 242.8,
+        "y": 152.6,
+        "label": "G27",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio32": {
+        "x": 258.8,
+        "y": 152.6,
+        "label": "G32",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio33": {
+        "x": 274.8,
+        "y": 152.6,
+        "label": "G33",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio34": {
+        "x": 290.9,
+        "y": 152.6,
+        "label": "G34",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gpio35": {
+        "x": 307,
+        "y": 152.7,
+        "label": "G35",
+        "role": "digital",
+        "side": "bottom"
+      }
+    }
+  },
+  "mcu.raspberry_pi": {
+    "width": 348,
+    "height": 141,
+    "trim": {
+      "x": 101,
+      "y": 346,
+      "w": 822,
+      "h": 332,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vbus": {
+        "x": 17.2,
+        "y": 10.8,
+        "label": "VBUS",
+        "role": "power",
+        "side": "top"
+      },
+      "vsys": {
+        "x": 33.2,
+        "y": 10.8,
+        "label": "VSYS",
+        "role": "power",
+        "side": "top"
+      },
+      "gnd": {
+        "x": 49.3,
+        "y": 10.8,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "3v3_en": {
+        "x": 65.3,
+        "y": 10.8,
+        "label": "3V3_EN",
+        "role": "power",
+        "side": "top"
+      },
+      "3v3": {
+        "x": 81.4,
+        "y": 10.8,
+        "label": "3V3",
+        "role": "power",
+        "side": "top"
+      },
+      "adc_vref": {
+        "x": 97.5,
+        "y": 10.8,
+        "label": "VREF",
+        "role": "power",
+        "side": "top"
+      },
+      "gp28": {
+        "x": 113.5,
+        "y": 10.8,
+        "label": "GP28",
+        "role": "analog",
+        "side": "top"
+      },
+      "agnd": {
+        "x": 129.6,
+        "y": 10.8,
+        "label": "AGND",
+        "role": "ground",
+        "side": "top"
+      },
+      "gp27": {
+        "x": 145.7,
+        "y": 10.8,
+        "label": "GP27",
+        "role": "analog",
+        "side": "top"
+      },
+      "gp26": {
+        "x": 161.7,
+        "y": 10.8,
+        "label": "GP26",
+        "role": "analog",
+        "side": "top"
+      },
+      "run": {
+        "x": 177.8,
+        "y": 10.8,
+        "label": "RUN",
+        "role": "control",
+        "side": "top"
+      },
+      "gp22": {
+        "x": 193.8,
+        "y": 10.8,
+        "label": "GP22",
+        "role": "digital",
+        "side": "top"
+      },
+      "gnd2": {
+        "x": 209.9,
+        "y": 10.8,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "gp21": {
+        "x": 226,
+        "y": 10.8,
+        "label": "GP21",
+        "role": "digital",
+        "side": "top"
+      },
+      "gp20": {
+        "x": 242,
+        "y": 10.8,
+        "label": "GP20",
+        "role": "digital",
+        "side": "top"
+      },
+      "gp19": {
+        "x": 258.1,
+        "y": 10.8,
+        "label": "GP19",
+        "role": "digital",
+        "side": "top"
+      },
+      "gp18": {
+        "x": 274.1,
+        "y": 10.8,
+        "label": "GP18",
+        "role": "digital",
+        "side": "top"
+      },
+      "gnd3": {
+        "x": 290.2,
+        "y": 10.8,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "gp17": {
+        "x": 306.3,
+        "y": 10.8,
+        "label": "GP17",
+        "role": "digital",
+        "side": "top"
+      },
+      "gp16": {
+        "x": 322.3,
+        "y": 10.8,
+        "label": "GP16",
+        "role": "digital",
+        "side": "top"
+      },
+      "gp25": {
+        "x": 338.4,
+        "y": 10.8,
+        "label": "LED25",
+        "role": "digital",
+        "side": "top"
+      },
+      "gp0": {
+        "x": 17.2,
+        "y": 129.7,
+        "label": "GP0",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp1": {
+        "x": 34,
+        "y": 129.7,
+        "label": "GP1",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gnd4": {
+        "x": 51,
+        "y": 129.7,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gp2": {
+        "x": 67.9,
+        "y": 129.7,
+        "label": "GP2",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp3": {
+        "x": 84.8,
+        "y": 129.7,
+        "label": "GP3",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp4": {
+        "x": 101.7,
+        "y": 129.7,
+        "label": "GP4",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp5": {
+        "x": 118.6,
+        "y": 129.7,
+        "label": "GP5",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gnd5": {
+        "x": 135.5,
+        "y": 129.7,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gp6": {
+        "x": 152.4,
+        "y": 129.7,
+        "label": "GP6",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp7": {
+        "x": 169.3,
+        "y": 129.7,
+        "label": "GP7",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp8": {
+        "x": 186.2,
+        "y": 129.7,
+        "label": "GP8",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp9": {
+        "x": 203.2,
+        "y": 129.7,
+        "label": "GP9",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gnd6": {
+        "x": 220,
+        "y": 129.7,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gp10": {
+        "x": 236.9,
+        "y": 129.7,
+        "label": "GP10",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp11": {
+        "x": 253.8,
+        "y": 129.7,
+        "label": "GP11",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp12": {
+        "x": 270.8,
+        "y": 129.7,
+        "label": "GP12",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp13": {
+        "x": 287.7,
+        "y": 129.7,
+        "label": "GP13",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gnd7": {
+        "x": 304.6,
+        "y": 129.7,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gp14": {
+        "x": 321.5,
+        "y": 129.7,
+        "label": "GP14",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp15": {
+        "x": 338.4,
+        "y": 129.7,
+        "label": "GP15",
+        "role": "digital",
+        "side": "bottom"
+      }
+    }
+  },
+  "mcu.raspberry_pi_pico": {
+    "width": 348,
+    "height": 141,
+    "trim": {
+      "x": 101,
+      "y": 346,
+      "w": 822,
+      "h": 332,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vbus": {
+        "x": 17.2,
+        "y": 10.8,
+        "label": "VBUS",
+        "role": "power",
+        "side": "top"
+      },
+      "vsys": {
+        "x": 33.2,
+        "y": 10.8,
+        "label": "VSYS",
+        "role": "power",
+        "side": "top"
+      },
+      "gnd": {
+        "x": 49.3,
+        "y": 10.8,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "3v3_en": {
+        "x": 65.3,
+        "y": 10.8,
+        "label": "3V3_EN",
+        "role": "power",
+        "side": "top"
+      },
+      "3v3": {
+        "x": 81.4,
+        "y": 10.8,
+        "label": "3V3",
+        "role": "power",
+        "side": "top"
+      },
+      "adc_vref": {
+        "x": 97.5,
+        "y": 10.8,
+        "label": "VREF",
+        "role": "power",
+        "side": "top"
+      },
+      "gp28": {
+        "x": 113.5,
+        "y": 10.8,
+        "label": "GP28",
+        "role": "analog",
+        "side": "top"
+      },
+      "agnd": {
+        "x": 129.6,
+        "y": 10.8,
+        "label": "AGND",
+        "role": "ground",
+        "side": "top"
+      },
+      "gp27": {
+        "x": 145.7,
+        "y": 10.8,
+        "label": "GP27",
+        "role": "analog",
+        "side": "top"
+      },
+      "gp26": {
+        "x": 161.7,
+        "y": 10.8,
+        "label": "GP26",
+        "role": "analog",
+        "side": "top"
+      },
+      "run": {
+        "x": 177.8,
+        "y": 10.8,
+        "label": "RUN",
+        "role": "control",
+        "side": "top"
+      },
+      "gp22": {
+        "x": 193.8,
+        "y": 10.8,
+        "label": "GP22",
+        "role": "digital",
+        "side": "top"
+      },
+      "gnd2": {
+        "x": 209.9,
+        "y": 10.8,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "gp21": {
+        "x": 226,
+        "y": 10.8,
+        "label": "GP21",
+        "role": "digital",
+        "side": "top"
+      },
+      "gp20": {
+        "x": 242,
+        "y": 10.8,
+        "label": "GP20",
+        "role": "digital",
+        "side": "top"
+      },
+      "gp19": {
+        "x": 258.1,
+        "y": 10.8,
+        "label": "GP19",
+        "role": "digital",
+        "side": "top"
+      },
+      "gp18": {
+        "x": 274.1,
+        "y": 10.8,
+        "label": "GP18",
+        "role": "digital",
+        "side": "top"
+      },
+      "gnd3": {
+        "x": 290.2,
+        "y": 10.8,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "gp17": {
+        "x": 306.3,
+        "y": 10.8,
+        "label": "GP17",
+        "role": "digital",
+        "side": "top"
+      },
+      "gp16": {
+        "x": 322.3,
+        "y": 10.8,
+        "label": "GP16",
+        "role": "digital",
+        "side": "top"
+      },
+      "gp25": {
+        "x": 338.4,
+        "y": 10.8,
+        "label": "LED25",
+        "role": "digital",
+        "side": "top"
+      },
+      "gp0": {
+        "x": 17.2,
+        "y": 129.7,
+        "label": "GP0",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp1": {
+        "x": 34,
+        "y": 129.7,
+        "label": "GP1",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gnd4": {
+        "x": 51,
+        "y": 129.7,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gp2": {
+        "x": 67.9,
+        "y": 129.7,
+        "label": "GP2",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp3": {
+        "x": 84.8,
+        "y": 129.7,
+        "label": "GP3",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp4": {
+        "x": 101.7,
+        "y": 129.7,
+        "label": "GP4",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp5": {
+        "x": 118.6,
+        "y": 129.7,
+        "label": "GP5",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gnd5": {
+        "x": 135.5,
+        "y": 129.7,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gp6": {
+        "x": 152.4,
+        "y": 129.7,
+        "label": "GP6",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp7": {
+        "x": 169.3,
+        "y": 129.7,
+        "label": "GP7",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp8": {
+        "x": 186.2,
+        "y": 129.7,
+        "label": "GP8",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp9": {
+        "x": 203.2,
+        "y": 129.7,
+        "label": "GP9",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gnd6": {
+        "x": 220,
+        "y": 129.7,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gp10": {
+        "x": 236.9,
+        "y": 129.7,
+        "label": "GP10",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp11": {
+        "x": 253.8,
+        "y": 129.7,
+        "label": "GP11",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp12": {
+        "x": 270.8,
+        "y": 129.7,
+        "label": "GP12",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp13": {
+        "x": 287.7,
+        "y": 129.7,
+        "label": "GP13",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gnd7": {
+        "x": 304.6,
+        "y": 129.7,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "gp14": {
+        "x": 321.5,
+        "y": 129.7,
+        "label": "GP14",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "gp15": {
+        "x": 338.4,
+        "y": 129.7,
+        "label": "GP15",
+        "role": "digital",
+        "side": "bottom"
+      }
+    }
+  },
+  "mcu.stm32": {
+    "width": 333,
+    "height": 141,
+    "trim": {
+      "x": 2,
+      "y": 296,
+      "w": 1020,
+      "h": 432,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vbat": {
+        "x": 22,
+        "y": 7.4,
+        "label": "VBAT",
+        "role": "power",
+        "side": "top"
+      },
+      "pc13": {
+        "x": 37.7,
+        "y": 7.5,
+        "label": "PC13",
+        "role": "digital",
+        "side": "top"
+      },
+      "pc14": {
+        "x": 53.2,
+        "y": 7.5,
+        "label": "PC14",
+        "role": "digital",
+        "side": "top"
+      },
+      "pc15": {
+        "x": 68.7,
+        "y": 7.5,
+        "label": "PC15",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa0": {
+        "x": 84.3,
+        "y": 7.5,
+        "label": "PA0",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa1": {
+        "x": 100,
+        "y": 7.4,
+        "label": "PA1",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa2": {
+        "x": 115.4,
+        "y": 7.4,
+        "label": "PA2",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa3": {
+        "x": 131.1,
+        "y": 7.4,
+        "label": "PA3",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa4": {
+        "x": 146.7,
+        "y": 7.4,
+        "label": "PA4",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa5": {
+        "x": 162.2,
+        "y": 7.4,
+        "label": "PA5",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa6": {
+        "x": 177.7,
+        "y": 7.4,
+        "label": "PA6",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa7": {
+        "x": 193.4,
+        "y": 7.4,
+        "label": "PA7",
+        "role": "digital",
+        "side": "top"
+      },
+      "pb0": {
+        "x": 208.9,
+        "y": 7.5,
+        "label": "PB0",
+        "role": "digital",
+        "side": "top"
+      },
+      "pb1": {
+        "x": 224.4,
+        "y": 7.4,
+        "label": "PB1",
+        "role": "digital",
+        "side": "top"
+      },
+      "pb10": {
+        "x": 240.1,
+        "y": 7.5,
+        "label": "PB10",
+        "role": "digital",
+        "side": "top"
+      },
+      "pb11": {
+        "x": 255.7,
+        "y": 7.5,
+        "label": "PB11",
+        "role": "digital",
+        "side": "top"
+      },
+      "nrst": {
+        "x": 271.1,
+        "y": 7.4,
+        "label": "NRST",
+        "role": "control",
+        "side": "top"
+      },
+      "3v3": {
+        "x": 286.8,
+        "y": 7.5,
+        "label": "3V3",
+        "role": "power",
+        "side": "top"
+      },
+      "gnd": {
+        "x": 302.5,
+        "y": 7.5,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "gnd2": {
+        "x": 318,
+        "y": 7.5,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "5v": {
+        "x": 22,
+        "y": 132.3,
+        "label": "5V",
+        "role": "power",
+        "side": "bottom"
+      },
+      "gnd3": {
+        "x": 37.6,
+        "y": 132.3,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "3v3_2": {
+        "x": 53.2,
+        "y": 132.3,
+        "label": "3V3",
+        "role": "power",
+        "side": "bottom"
+      },
+      "pb12": {
+        "x": 68.7,
+        "y": 132.3,
+        "label": "PB12",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb13": {
+        "x": 84.4,
+        "y": 132.3,
+        "label": "PB13",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb14": {
+        "x": 100,
+        "y": 132.2,
+        "label": "PB14",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb15": {
+        "x": 115.4,
+        "y": 132.3,
+        "label": "PB15",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pa8": {
+        "x": 131.1,
+        "y": 132.3,
+        "label": "PA8",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pa9": {
+        "x": 146.7,
+        "y": 132.3,
+        "label": "PA9",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pa10": {
+        "x": 162.2,
+        "y": 132.3,
+        "label": "PA10",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pa11": {
+        "x": 177.8,
+        "y": 132.3,
+        "label": "PA11",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pa12": {
+        "x": 193.4,
+        "y": 132.3,
+        "label": "PA12",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pa15": {
+        "x": 208.9,
+        "y": 132.3,
+        "label": "PA15",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb3": {
+        "x": 224.4,
+        "y": 132.3,
+        "label": "PB3",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb4": {
+        "x": 240.1,
+        "y": 132.3,
+        "label": "PB4",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb5": {
+        "x": 255.7,
+        "y": 132.3,
+        "label": "PB5",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb6": {
+        "x": 271.1,
+        "y": 132.3,
+        "label": "PB6",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb7": {
+        "x": 286.8,
+        "y": 132.3,
+        "label": "PB7",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb8": {
+        "x": 302.4,
+        "y": 132.3,
+        "label": "PB8",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb9": {
+        "x": 317.9,
+        "y": 132.3,
+        "label": "PB9",
+        "role": "digital",
+        "side": "bottom"
+      }
+    }
+  },
+  "mcu.stm32_bluepill": {
+    "width": 333,
+    "height": 141,
+    "trim": {
+      "x": 2,
+      "y": 296,
+      "w": 1020,
+      "h": 432,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vbat": {
+        "x": 22,
+        "y": 7.4,
+        "label": "VBAT",
+        "role": "power",
+        "side": "top"
+      },
+      "pc13": {
+        "x": 37.7,
+        "y": 7.5,
+        "label": "PC13",
+        "role": "digital",
+        "side": "top"
+      },
+      "pc14": {
+        "x": 53.2,
+        "y": 7.5,
+        "label": "PC14",
+        "role": "digital",
+        "side": "top"
+      },
+      "pc15": {
+        "x": 68.7,
+        "y": 7.5,
+        "label": "PC15",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa0": {
+        "x": 84.3,
+        "y": 7.5,
+        "label": "PA0",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa1": {
+        "x": 100,
+        "y": 7.4,
+        "label": "PA1",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa2": {
+        "x": 115.4,
+        "y": 7.4,
+        "label": "PA2",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa3": {
+        "x": 131.1,
+        "y": 7.4,
+        "label": "PA3",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa4": {
+        "x": 146.7,
+        "y": 7.4,
+        "label": "PA4",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa5": {
+        "x": 162.2,
+        "y": 7.4,
+        "label": "PA5",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa6": {
+        "x": 177.7,
+        "y": 7.4,
+        "label": "PA6",
+        "role": "digital",
+        "side": "top"
+      },
+      "pa7": {
+        "x": 193.4,
+        "y": 7.4,
+        "label": "PA7",
+        "role": "digital",
+        "side": "top"
+      },
+      "pb0": {
+        "x": 208.9,
+        "y": 7.5,
+        "label": "PB0",
+        "role": "digital",
+        "side": "top"
+      },
+      "pb1": {
+        "x": 224.4,
+        "y": 7.4,
+        "label": "PB1",
+        "role": "digital",
+        "side": "top"
+      },
+      "pb10": {
+        "x": 240.1,
+        "y": 7.5,
+        "label": "PB10",
+        "role": "digital",
+        "side": "top"
+      },
+      "pb11": {
+        "x": 255.7,
+        "y": 7.5,
+        "label": "PB11",
+        "role": "digital",
+        "side": "top"
+      },
+      "nrst": {
+        "x": 271.1,
+        "y": 7.4,
+        "label": "NRST",
+        "role": "control",
+        "side": "top"
+      },
+      "3v3": {
+        "x": 286.8,
+        "y": 7.5,
+        "label": "3V3",
+        "role": "power",
+        "side": "top"
+      },
+      "gnd": {
+        "x": 302.5,
+        "y": 7.5,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "gnd2": {
+        "x": 318,
+        "y": 7.5,
+        "label": "GND",
+        "role": "ground",
+        "side": "top"
+      },
+      "5v": {
+        "x": 22,
+        "y": 132.3,
+        "label": "5V",
+        "role": "power",
+        "side": "bottom"
+      },
+      "gnd3": {
+        "x": 37.6,
+        "y": 132.3,
+        "label": "GND",
+        "role": "ground",
+        "side": "bottom"
+      },
+      "3v3_2": {
+        "x": 53.2,
+        "y": 132.3,
+        "label": "3V3",
+        "role": "power",
+        "side": "bottom"
+      },
+      "pb12": {
+        "x": 68.7,
+        "y": 132.3,
+        "label": "PB12",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb13": {
+        "x": 84.4,
+        "y": 132.3,
+        "label": "PB13",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb14": {
+        "x": 100,
+        "y": 132.2,
+        "label": "PB14",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb15": {
+        "x": 115.4,
+        "y": 132.3,
+        "label": "PB15",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pa8": {
+        "x": 131.1,
+        "y": 132.3,
+        "label": "PA8",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pa9": {
+        "x": 146.7,
+        "y": 132.3,
+        "label": "PA9",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pa10": {
+        "x": 162.2,
+        "y": 132.3,
+        "label": "PA10",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pa11": {
+        "x": 177.8,
+        "y": 132.3,
+        "label": "PA11",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pa12": {
+        "x": 193.4,
+        "y": 132.3,
+        "label": "PA12",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pa15": {
+        "x": 208.9,
+        "y": 132.3,
+        "label": "PA15",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb3": {
+        "x": 224.4,
+        "y": 132.3,
+        "label": "PB3",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb4": {
+        "x": 240.1,
+        "y": 132.3,
+        "label": "PB4",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb5": {
+        "x": 255.7,
+        "y": 132.3,
+        "label": "PB5",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb6": {
+        "x": 271.1,
+        "y": 132.3,
+        "label": "PB6",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb7": {
+        "x": 286.8,
+        "y": 132.3,
+        "label": "PB7",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb8": {
+        "x": 302.4,
+        "y": 132.3,
+        "label": "PB8",
+        "role": "digital",
+        "side": "bottom"
+      },
+      "pb9": {
+        "x": 317.9,
+        "y": 132.3,
+        "label": "PB9",
+        "role": "digital",
+        "side": "bottom"
+      }
+    }
+  },
+  "mechanical.damper": {
+    "width": 150,
+    "height": 80,
+    "trim": null,
+    "ports": {
+      "a": {
+        "x": 4,
+        "y": 40,
+        "label": "A"
+      },
+      "b": {
+        "x": 146,
+        "y": 40,
+        "label": "B"
+      }
+    }
+  },
+  "mechanical.mass": {
+    "width": 110,
+    "height": 90,
+    "trim": null,
+    "ports": {
+      "a": {
+        "x": 4,
+        "y": 45,
+        "label": "A"
+      },
+      "b": {
+        "x": 106,
+        "y": 45,
+        "label": "B"
+      }
+    }
+  },
+  "mechanical.spring": {
+    "width": 150,
+    "height": 80,
+    "trim": null,
+    "ports": {
+      "a": {
+        "x": 4,
+        "y": 40,
+        "label": "A"
+      },
+      "b": {
+        "x": 146,
+        "y": 40,
+        "label": "B"
+      }
+    }
+  },
+  "memory.ram": {
+    "width": 144,
+    "height": 66,
+    "trim": {
+      "x": 2,
+      "y": 277,
+      "w": 1020,
+      "h": 470,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "addr": {
+        "x": 44.1,
+        "y": 58,
+        "label": "ADDR"
+      },
+      "data": {
+        "x": 62.7,
+        "y": 58,
+        "label": "DATA"
+      },
+      "we": {
+        "x": 81.3,
+        "y": 58,
+        "label": "WE"
+      },
+      "cs": {
+        "x": 99.9,
+        "y": 58,
+        "label": "CS"
+      }
+    }
+  },
+  "passive.capacitor": {
+    "width": 53,
+    "height": 181,
+    "trim": {
+      "x": 392,
+      "y": 101,
+      "w": 240,
+      "h": 822,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "a": {
+        "x": 6,
+        "y": 179.9,
+        "label": "A"
+      },
+      "b": {
+        "x": 46.8,
+        "y": 179.9,
+        "label": "B"
+      }
+    }
+  },
+  "passive.ceramic_capacitor": {
+    "width": 53,
+    "height": 181,
+    "trim": {
+      "x": 392,
+      "y": 101,
+      "w": 240,
+      "h": 822,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "a": {
+        "x": 6,
+        "y": 179.9,
+        "label": "A"
+      },
+      "b": {
+        "x": 46.8,
+        "y": 179.9,
+        "label": "B"
+      }
+    }
+  },
+  "passive.electrolytic_capacitor": {
+    "width": 55,
+    "height": 231,
+    "trim": {
+      "x": 415,
+      "y": 101,
+      "w": 194,
+      "h": 822,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "positive": {
+        "x": 16.6,
+        "y": 195.6,
+        "label": "POSITIVE"
+      },
+      "negative": {
+        "x": 38.1,
+        "y": 229.6,
+        "label": "NEGATIVE"
+      }
+    }
+  },
+  "passive.inductor": {
+    "width": 211,
+    "height": 43,
+    "trim": {
+      "x": 101,
+      "y": 429,
+      "w": 822,
+      "h": 166,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "a": {
+        "x": 1,
+        "y": 21.4,
+        "label": "A"
+      },
+      "b": {
+        "x": 209.7,
+        "y": 21.4,
+        "label": "B"
+      }
+    }
+  },
+  "passive.potentiometer": {
+    "width": 85,
+    "height": 175,
+    "trim": {
+      "x": 313,
+      "y": 101,
+      "w": 398,
+      "h": 822,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "1": {
+        "x": 16,
+        "y": 173.9,
+        "label": "1"
+      },
+      "2": {
+        "x": 42.4,
+        "y": 173.9,
+        "label": "2"
+      },
+      "3": {
+        "x": 68.8,
+        "y": 173.9,
+        "label": "3"
+      }
+    }
+  },
+  "passive.resistor": {
+    "width": 272,
+    "height": 30,
+    "trim": {
+      "x": 101,
+      "y": 467,
+      "w": 822,
+      "h": 90,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "1": {
+        "x": 1.3,
+        "y": 14.8,
+        "label": "1"
+      },
+      "2": {
+        "x": 270.3,
+        "y": 14.8,
+        "label": "2"
+      }
+    }
+  },
+  "passive.transformer": {
+    "width": 186,
+    "height": 84,
+    "trim": {
+      "x": 2,
+      "y": 282,
+      "w": 1020,
+      "h": 460,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "p1": {
+        "x": 15.5,
+        "y": 18.7,
+        "label": "P1"
+      },
+      "s1": {
+        "x": 170.5,
+        "y": 18.7,
+        "label": "S1"
+      },
+      "p2": {
+        "x": 15.5,
+        "y": 65.3,
+        "label": "P2"
+      },
+      "s2": {
+        "x": 170.5,
+        "y": 65.3,
+        "label": "S2"
+      }
+    }
+  },
+  "reference.electrical_ground": {
+    "width": 51,
+    "height": 120,
+    "trim": {
+      "x": 295,
+      "y": 2,
+      "w": 434,
+      "h": 1020,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "gnd": {
+        "x": 25.4,
+        "y": 0.5,
+        "label": "GND"
+      }
+    }
+  },
+  "rf.antenna": {
+    "width": 272,
+    "height": 36,
+    "trim": {
+      "x": 2,
+      "y": 445,
+      "w": 1020,
+      "h": 134,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "signal": {
+        "x": 37.6,
+        "y": 28.5,
+        "label": "SIGNAL"
+      },
+      "gnd": {
+        "x": 122.7,
+        "y": 28.5,
+        "label": "GND"
+      }
+    }
+  },
+  "semiconductor.bjt_npn": {
+    "width": 58,
+    "height": 216,
+    "trim": {
+      "x": 402,
+      "y": 101,
+      "w": 220,
+      "h": 822,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "collector": {
+        "x": 13.7,
+        "y": 214.7,
+        "label": "COLLECTOR"
+      },
+      "base": {
+        "x": 28.9,
+        "y": 214.7,
+        "label": "BASE"
+      },
+      "emitter": {
+        "x": 44,
+        "y": 214.7,
+        "label": "EMITTER"
+      }
+    }
+  },
+  "semiconductor.bjt_pnp": {
+    "width": 58,
+    "height": 216,
+    "trim": {
+      "x": 402,
+      "y": 101,
+      "w": 220,
+      "h": 822,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "collector": {
+        "x": 13.7,
+        "y": 214.7,
+        "label": "COLLECTOR"
+      },
+      "base": {
+        "x": 28.9,
+        "y": 214.7,
+        "label": "BASE"
+      },
+      "emitter": {
+        "x": 44,
+        "y": 214.7,
+        "label": "EMITTER"
+      }
+    }
+  },
+  "semiconductor.diode": {
+    "width": 255,
+    "height": 32,
+    "trim": {
+      "x": 101,
+      "y": 461,
+      "w": 822,
+      "h": 102,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "anode": {
+        "x": 1.2,
+        "y": 15.8,
+        "label": "ANODE"
+      },
+      "cathode": {
+        "x": 253.4,
+        "y": 15.8,
+        "label": "CATHODE"
+      }
+    }
+  },
+  "semiconductor.led": {
+    "width": 45,
+    "height": 250,
+    "trim": {
+      "x": 437,
+      "y": 101,
+      "w": 149,
+      "h": 822,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "anode": {
+        "x": 10.4,
+        "y": 224.1,
+        "label": "ANODE"
+      },
+      "cathode": {
+        "x": 31,
+        "y": 248.5,
+        "label": "CATHODE"
+      }
+    }
+  },
+  "semiconductor.mosfet_n": {
+    "width": 71,
+    "height": 200,
+    "trim": {
+      "x": 332,
+      "y": 2,
+      "w": 360,
+      "h": 1020,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "gate": {
+        "x": 17.8,
+        "y": 199,
+        "label": "GATE"
+      },
+      "drain": {
+        "x": 35.4,
+        "y": 199,
+        "label": "DRAIN"
+      },
+      "source": {
+        "x": 53,
+        "y": 199,
+        "label": "SOURCE"
+      }
+    }
+  },
+  "semiconductor.mosfet_p": {
+    "width": 71,
+    "height": 200,
+    "trim": {
+      "x": 332,
+      "y": 2,
+      "w": 360,
+      "h": 1020,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "gate": {
+        "x": 17.8,
+        "y": 199,
+        "label": "GATE"
+      },
+      "drain": {
+        "x": 35.4,
+        "y": 199,
+        "label": "DRAIN"
+      },
+      "source": {
+        "x": 53,
+        "y": 199,
+        "label": "SOURCE"
+      }
+    }
+  },
+  "semiconductor.opamp_ideal": {
+    "width": 97,
+    "height": 97,
+    "trim": {
+      "x": 2,
+      "y": 3,
+      "w": 1020,
+      "h": 1018,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "positive_supply": {
+        "x": 48.5,
+        "y": 15.5,
+        "label": "POSITIVE_SUPPLY"
+      },
+      "negative_supply": {
+        "x": 48.5,
+        "y": 81.4,
+        "label": "NEGATIVE_SUPPLY"
+      },
+      "non_inverting": {
+        "x": 5.2,
+        "y": 31.2,
+        "label": "NON_INVERTING"
+      },
+      "inverting": {
+        "x": 5.2,
+        "y": 65.8,
+        "label": "INVERTING"
+      },
+      "output": {
+        "x": 96.5,
+        "y": 48.5,
+        "label": "OUTPUT"
+      }
+    }
+  },
+  "semiconductor.zener_diode": {
+    "width": 255,
+    "height": 32,
+    "trim": {
+      "x": 101,
+      "y": 461,
+      "w": 822,
+      "h": 102,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "anode": {
+        "x": 1.2,
+        "y": 15.8,
+        "label": "ANODE"
+      },
+      "cathode": {
+        "x": 253.4,
+        "y": 15.8,
+        "label": "CATHODE"
+      }
+    }
+  },
+  "sensor.analog": {
+    "width": 114,
+    "height": 83,
+    "trim": {
+      "x": 2,
+      "y": 141,
+      "w": 1020,
+      "h": 742,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 43.8,
+        "y": 74.1,
+        "label": "VCC"
+      },
+      "out": {
+        "x": 57,
+        "y": 74.1,
+        "label": "OUT"
+      },
+      "gnd": {
+        "x": 70.1,
+        "y": 74.1,
+        "label": "GND"
+      }
+    }
+  },
+  "sensor.dht22": {
+    "width": 66,
+    "height": 167,
+    "trim": {
+      "x": 8,
+      "y": 23,
+      "w": 324,
+      "h": 822,
+      "imgW": 340,
+      "imgH": 868
+    },
+    "ports": {
+      "vcc": {
+        "x": 16.4,
+        "y": 166,
+        "label": "VCC"
+      },
+      "data": {
+        "x": 27.4,
+        "y": 166,
+        "label": "DATA"
+      },
+      "nc": {
+        "x": 38.4,
+        "y": 166,
+        "label": "NC"
+      },
+      "gnd": {
+        "x": 49.4,
+        "y": 166,
+        "label": "GND"
+      }
+    }
+  },
+  "sensor.distance": {
+    "width": 167,
+    "height": 76,
+    "trim": {
+      "x": 2,
+      "y": 279,
+      "w": 1020,
+      "h": 466,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 69.3,
+        "y": 69.5,
+        "label": "VCC"
+      },
+      "trig": {
+        "x": 78.7,
+        "y": 69.5,
+        "label": "TRIG"
+      },
+      "echo": {
+        "x": 88.1,
+        "y": 69.5,
+        "label": "ECHO"
+      },
+      "gnd": {
+        "x": 97.5,
+        "y": 69.5,
+        "label": "GND"
+      }
+    }
+  },
+  "sensor.encoder": {
+    "width": 120,
+    "height": 105,
+    "trim": {
+      "x": 23,
+      "y": 20,
+      "w": 822,
+      "h": 720,
+      "imgW": 868,
+      "imgH": 760
+    },
+    "ports": {
+      "clk": {
+        "x": 40.9,
+        "y": 98.1,
+        "label": "CLK"
+      },
+      "dt": {
+        "x": 50.4,
+        "y": 98,
+        "label": "DT"
+      },
+      "sw": {
+        "x": 59.9,
+        "y": 98,
+        "label": "SW"
+      },
+      "vcc": {
+        "x": 69.4,
+        "y": 98,
+        "label": "VCC"
+      },
+      "gnd": {
+        "x": 78.9,
+        "y": 98.1,
+        "label": "GND"
+      }
+    }
+  },
+  "sensor.flex": {
+    "width": 32,
+    "height": 317,
+    "trim": {
+      "x": 1,
+      "y": 23,
+      "w": 82,
+      "h": 822,
+      "imgW": 84,
+      "imgH": 868
+    },
+    "ports": {
+      "1": {
+        "x": 9.6,
+        "y": 315.1,
+        "label": "1"
+      },
+      "2": {
+        "x": 22,
+        "y": 315.1,
+        "label": "2"
+      }
+    }
+  },
+  "sensor.force_fsr": {
+    "width": 58,
+    "height": 187,
+    "trim": {
+      "x": 6,
+      "y": 23,
+      "w": 254,
+      "h": 822,
+      "imgW": 266,
+      "imgH": 868
+    },
+    "ports": {
+      "1": {
+        "x": 24.9,
+        "y": 172.6,
+        "label": "1"
+      },
+      "2": {
+        "x": 32.9,
+        "y": 172.6,
+        "label": "2"
+      }
+    }
+  },
+  "sensor.gas_mq2": {
+    "width": 95,
+    "height": 112,
+    "trim": {
+      "x": 19,
+      "y": 23,
+      "w": 692,
+      "h": 822,
+      "imgW": 730,
+      "imgH": 868
+    },
+    "ports": {
+      "vcc": {
+        "x": 36.2,
+        "y": 106.5,
+        "label": "VCC"
+      },
+      "gnd": {
+        "x": 43.6,
+        "y": 106.5,
+        "label": "GND"
+      },
+      "do": {
+        "x": 51.2,
+        "y": 106.5,
+        "label": "DO"
+      },
+      "ao": {
+        "x": 58.7,
+        "y": 106.5,
+        "label": "AO"
+      }
+    }
+  },
+  "sensor.ir_receiver": {
+    "width": 53,
+    "height": 188,
+    "trim": {
+      "x": 5,
+      "y": 23,
+      "w": 232,
+      "h": 822,
+      "imgW": 242,
+      "imgH": 868
+    },
+    "ports": {
+      "out": {
+        "x": 4.2,
+        "y": 186.9,
+        "label": "OUT"
+      },
+      "gnd": {
+        "x": 26.4,
+        "y": 186.9,
+        "label": "GND"
+      },
+      "vcc": {
+        "x": 48.5,
+        "y": 186.9,
+        "label": "VCC"
+      }
+    }
+  },
+  "sensor.ldr": {
+    "width": 54,
+    "height": 203,
+    "trim": {
+      "x": 376,
+      "y": 2,
+      "w": 272,
+      "h": 1020,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "1": {
+        "x": 11.2,
+        "y": 202,
+        "label": "1"
+      },
+      "2": {
+        "x": 42.6,
+        "y": 202,
+        "label": "2"
+      }
+    }
+  },
+  "sensor.light": {
+    "width": 122,
+    "height": 77,
+    "trim": {
+      "x": 2,
+      "y": 193,
+      "w": 1020,
+      "h": 638,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 45.4,
+        "y": 66.5,
+        "label": "VCC"
+      },
+      "out": {
+        "x": 60.9,
+        "y": 66.5,
+        "label": "OUT"
+      },
+      "gnd": {
+        "x": 76.4,
+        "y": 66.5,
+        "label": "GND"
+      }
+    }
+  },
+  "sensor.mpu6050": {
+    "width": 144,
+    "height": 92,
+    "trim": {
+      "x": 23,
+      "y": 19,
+      "w": 822,
+      "h": 670,
+      "imgW": 868,
+      "imgH": 708
+    },
+    "ports": {
+      "vcc": {
+        "x": 19.5,
+        "y": 82,
+        "label": "VCC"
+      },
+      "gnd": {
+        "x": 34.5,
+        "y": 82,
+        "label": "GND"
+      },
+      "scl": {
+        "x": 49.5,
+        "y": 82,
+        "label": "SCL"
+      },
+      "sda": {
+        "x": 64.5,
+        "y": 82,
+        "label": "SDA"
+      },
+      "xda": {
+        "x": 79.5,
+        "y": 82,
+        "label": "XDA"
+      },
+      "xcl": {
+        "x": 94.5,
+        "y": 82,
+        "label": "XCL"
+      },
+      "ad0": {
+        "x": 109.5,
+        "y": 82,
+        "label": "AD0"
+      },
+      "int": {
+        "x": 124.5,
+        "y": 82,
+        "label": "INT"
+      }
+    }
+  },
+  "sensor.ntc_thermistor": {
+    "width": 46,
+    "height": 238,
+    "trim": {
+      "x": 413,
+      "y": 2,
+      "w": 198,
+      "h": 1020,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "1": {
+        "x": 14.3,
+        "y": 236.8,
+        "label": "1"
+      },
+      "2": {
+        "x": 31.5,
+        "y": 236.8,
+        "label": "2"
+      }
+    }
+  },
+  "sensor.photodiode": {
+    "width": 45,
+    "height": 246,
+    "trim": {
+      "x": 419,
+      "y": 2,
+      "w": 185,
+      "h": 1020,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "anode": {
+        "x": 10.5,
+        "y": 220.9,
+        "label": "ANODE"
+      },
+      "cathode": {
+        "x": 31.1,
+        "y": 244.8,
+        "label": "CATHODE"
+      }
+    }
+  },
+  "sensor.photoresistor": {
+    "width": 54,
+    "height": 203,
+    "trim": {
+      "x": 376,
+      "y": 2,
+      "w": 272,
+      "h": 1020,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "1": {
+        "x": 11.2,
+        "y": 202,
+        "label": "1"
+      },
+      "2": {
+        "x": 42.6,
+        "y": 202,
+        "label": "2"
+      }
+    }
+  },
+  "sensor.pir_hcsr501": {
+    "width": 102,
+    "height": 114,
+    "trim": {
+      "x": 20,
+      "y": 23,
+      "w": 730,
+      "h": 822,
+      "imgW": 770,
+      "imgH": 868
+    },
+    "ports": {
+      "vcc": {
+        "x": 42.8,
+        "y": 108.1,
+        "label": "VCC"
+      },
+      "out": {
+        "x": 50.9,
+        "y": 108.1,
+        "label": "OUT"
+      },
+      "gnd": {
+        "x": 59,
+        "y": 108.1,
+        "label": "GND"
+      }
+    }
+  },
+  "sensor.soil_moisture": {
+    "width": 64,
+    "height": 186,
+    "trim": {
+      "x": 7,
+      "y": 23,
+      "w": 282,
+      "h": 822,
+      "imgW": 296,
+      "imgH": 868
+    },
+    "ports": {
+      "vcc": {
+        "x": 21.2,
+        "y": 5.6,
+        "label": "VCC"
+      },
+      "gnd": {
+        "x": 31.9,
+        "y": 5.6,
+        "label": "GND"
+      },
+      "out": {
+        "x": 42.6,
+        "y": 5.6,
+        "label": "OUT"
+      }
+    }
+  },
+  "sensor.temperature": {
+    "width": 59,
+    "height": 223,
+    "trim": {
+      "x": 376,
+      "y": 2,
+      "w": 272,
+      "h": 1020,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 14,
+        "y": 221.9,
+        "label": "VCC"
+      },
+      "out": {
+        "x": 29.4,
+        "y": 221.9,
+        "label": "OUT"
+      },
+      "gnd": {
+        "x": 44.8,
+        "y": 221.9,
+        "label": "GND"
+      }
+    }
+  },
+  "sensor.thermistor": {
+    "width": 46,
+    "height": 238,
+    "trim": {
+      "x": 413,
+      "y": 2,
+      "w": 198,
+      "h": 1020,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "1": {
+        "x": 14.3,
+        "y": 236.8,
+        "label": "1"
+      },
+      "2": {
+        "x": 31.5,
+        "y": 236.8,
+        "label": "2"
+      }
+    }
+  },
+  "sensor.ultrasonic_hcsr04": {
+    "width": 167,
+    "height": 76,
+    "trim": {
+      "x": 2,
+      "y": 279,
+      "w": 1020,
+      "h": 466,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 69.3,
+        "y": 69.5,
+        "label": "VCC"
+      },
+      "trig": {
+        "x": 78.7,
+        "y": 69.5,
+        "label": "TRIG"
+      },
+      "echo": {
+        "x": 88.1,
+        "y": 69.5,
+        "label": "ECHO"
+      },
+      "gnd": {
+        "x": 97.5,
+        "y": 69.5,
+        "label": "GND"
+      }
+    }
+  },
+  "source.battery_9v": {
+    "width": 78,
+    "height": 157,
+    "trim": {
+      "x": 11,
+      "y": 23,
+      "w": 410,
+      "h": 822,
+      "imgW": 432,
+      "imgH": 868
+    },
+    "ports": {
+      "negative": {
+        "x": 19.8,
+        "y": 1.1,
+        "label": "NEGATIVE"
+      },
+      "positive": {
+        "x": 58,
+        "y": 0.8,
+        "label": "POSITIVE"
+      }
+    }
+  },
+  "source.clock": {
+    "width": 104,
+    "height": 84,
+    "trim": {
+      "x": 2,
+      "y": 99,
+      "w": 1020,
+      "h": 826,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "out": {
+        "x": 13.9,
+        "y": 83.5,
+        "label": "OUT"
+      },
+      "gnd": {
+        "x": 90,
+        "y": 83.5,
+        "label": "GND"
+      }
+    }
+  },
+  "source.current_ideal": {
+    "width": 127,
+    "height": 82,
+    "trim": {
+      "x": 101,
+      "y": 246,
+      "w": 822,
+      "h": 532,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "positive": {
+        "x": 45.9,
+        "y": 10.3,
+        "label": "POSITIVE"
+      },
+      "negative": {
+        "x": 81.1,
+        "y": 10.3,
+        "label": "NEGATIVE"
+      }
+    }
+  },
+  "source.dc_battery_9v": {
+    "width": 78,
+    "height": 157,
+    "trim": {
+      "x": 11,
+      "y": 23,
+      "w": 410,
+      "h": 822,
+      "imgW": 432,
+      "imgH": 868
+    },
+    "ports": {
+      "negative": {
+        "x": 19.8,
+        "y": 1.1,
+        "label": "NEGATIVE"
+      },
+      "positive": {
+        "x": 58,
+        "y": 0.8,
+        "label": "POSITIVE"
+      }
+    }
+  },
+  "source.dc_supply": {
+    "width": 127,
+    "height": 82,
+    "trim": {
+      "x": 101,
+      "y": 246,
+      "w": 822,
+      "h": 532,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "positive": {
+        "x": 45.9,
+        "y": 10.3,
+        "label": "POSITIVE"
+      },
+      "negative": {
+        "x": 81.1,
+        "y": 10.3,
+        "label": "NEGATIVE"
+      }
+    }
+  },
+  "source.force": {
+    "width": 246,
+    "height": 39,
+    "trim": {
+      "x": 2,
+      "y": 432,
+      "w": 1020,
+      "h": 160,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "a": {
+        "x": 88.8,
+        "y": 32.8,
+        "label": "A"
+      },
+      "b": {
+        "x": 157.2,
+        "y": 32.8,
+        "label": "B"
+      }
+    }
+  },
+  "source.solar_panel": {
+    "width": 130,
+    "height": 124,
+    "trim": {
+      "x": 23,
+      "y": 22,
+      "w": 822,
+      "h": 786,
+      "imgW": 868,
+      "imgH": 830
+    },
+    "ports": {
+      "positive": {
+        "x": 54.6,
+        "y": 121,
+        "label": "POSITIVE"
+      },
+      "negative": {
+        "x": 75.1,
+        "y": 121,
+        "label": "NEGATIVE"
+      }
+    }
+  },
+  "source.voltage_ideal": {
+    "width": 127,
+    "height": 82,
+    "trim": {
+      "x": 101,
+      "y": 246,
+      "w": 822,
+      "h": 532,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "positive": {
+        "x": 45.9,
+        "y": 10.3,
+        "label": "POSITIVE"
+      },
+      "negative": {
+        "x": 81.1,
+        "y": 10.3,
+        "label": "NEGATIVE"
+      }
+    }
+  },
+  "switch.dip_4": {
+    "width": 97,
+    "height": 83,
+    "trim": {
+      "x": 23,
+      "y": 19,
+      "w": 822,
+      "h": 698,
+      "imgW": 868,
+      "imgH": 736
+    },
+    "ports": {
+      "a1": {
+        "x": 14.6,
+        "y": 0.5,
+        "label": "A1"
+      },
+      "a2": {
+        "x": 37.2,
+        "y": 0.5,
+        "label": "A2"
+      },
+      "a3": {
+        "x": 59.7,
+        "y": 0.5,
+        "label": "A3"
+      },
+      "a4": {
+        "x": 82.2,
+        "y": 0.5,
+        "label": "A4"
+      },
+      "b1": {
+        "x": 14.6,
+        "y": 82.4,
+        "label": "B1"
+      },
+      "b2": {
+        "x": 37.2,
+        "y": 82.4,
+        "label": "B2"
+      },
+      "b3": {
+        "x": 59.7,
+        "y": 82.4,
+        "label": "B3"
+      },
+      "b4": {
+        "x": 82.2,
+        "y": 82.4,
+        "label": "B4"
+      }
+    }
+  },
+  "switch.keypad_4x4": {
+    "width": 128,
+    "height": 194,
+    "trim": {
+      "x": 15,
+      "y": 23,
+      "w": 544,
+      "h": 822,
+      "imgW": 574,
+      "imgH": 868
+    },
+    "ports": {
+      "r1": {
+        "x": 49.1,
+        "y": 161.7,
+        "label": "R1"
+      },
+      "r2": {
+        "x": 53.3,
+        "y": 161.7,
+        "label": "R2"
+      },
+      "r3": {
+        "x": 57.5,
+        "y": 161.7,
+        "label": "R3"
+      },
+      "r4": {
+        "x": 61.8,
+        "y": 161.7,
+        "label": "R4"
+      },
+      "c1": {
+        "x": 66,
+        "y": 161.7,
+        "label": "C1"
+      },
+      "c2": {
+        "x": 70.2,
+        "y": 161.7,
+        "label": "C2"
+      },
+      "c3": {
+        "x": 74.5,
+        "y": 161.7,
+        "label": "C3"
+      },
+      "c4": {
+        "x": 78.7,
+        "y": 161.7,
+        "label": "C4"
+      }
+    }
+  },
+  "switch.push_button_no": {
+    "width": 127,
+    "height": 72,
+    "trim": {
+      "x": 101,
+      "y": 278,
+      "w": 822,
+      "h": 468,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "a": {
+        "x": 33.7,
+        "y": 19.1,
+        "label": "A"
+      },
+      "b": {
+        "x": 93.3,
+        "y": 19.1,
+        "label": "B"
+      },
+      "a2": {
+        "x": 33.7,
+        "y": 52.9,
+        "label": "A2"
+      },
+      "b2": {
+        "x": 93.3,
+        "y": 52.9,
+        "label": "B2"
+      }
+    }
+  },
+  "switch.pushbutton": {
+    "width": 127,
+    "height": 72,
+    "trim": {
+      "x": 101,
+      "y": 278,
+      "w": 822,
+      "h": 468,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "a": {
+        "x": 33.7,
+        "y": 19.1,
+        "label": "A"
+      },
+      "b": {
+        "x": 93.3,
+        "y": 19.1,
+        "label": "B"
+      },
+      "a2": {
+        "x": 33.7,
+        "y": 52.9,
+        "label": "A2"
+      },
+      "b2": {
+        "x": 93.3,
+        "y": 52.9,
+        "label": "B2"
+      }
+    }
+  },
+  "switch.relay_5v": {
+    "width": 153,
+    "height": 80,
+    "trim": {
+      "x": 23,
+      "y": 11,
+      "w": 822,
+      "h": 428,
+      "imgW": 868,
+      "imgH": 450
+    },
+    "ports": {
+      "vcc": {
+        "x": 9,
+        "y": 26.7,
+        "label": "VCC"
+      },
+      "gnd": {
+        "x": 9,
+        "y": 40,
+        "label": "GND"
+      },
+      "in": {
+        "x": 9,
+        "y": 53.3,
+        "label": "IN"
+      },
+      "no": {
+        "x": 144,
+        "y": 26.7,
+        "label": "NO"
+      },
+      "com": {
+        "x": 144,
+        "y": 40,
+        "label": "COM"
+      },
+      "nc": {
+        "x": 144,
+        "y": 53.3,
+        "label": "NC"
+      }
+    }
+  },
+  "switch.rotary_encoder": {
+    "width": 120,
+    "height": 105,
+    "trim": {
+      "x": 23,
+      "y": 20,
+      "w": 822,
+      "h": 720,
+      "imgW": 868,
+      "imgH": 760
+    },
+    "ports": {
+      "clk": {
+        "x": 40.9,
+        "y": 98.1,
+        "label": "CLK"
+      },
+      "dt": {
+        "x": 50.4,
+        "y": 98,
+        "label": "DT"
+      },
+      "sw": {
+        "x": 59.9,
+        "y": 98,
+        "label": "SW"
+      },
+      "vcc": {
+        "x": 69.4,
+        "y": 98,
+        "label": "VCC"
+      },
+      "gnd": {
+        "x": 78.9,
+        "y": 98.1,
+        "label": "GND"
+      }
+    }
+  },
+  "switch.slide": {
+    "width": 98,
+    "height": 98,
+    "trim": {
+      "x": 103,
+      "y": 101,
+      "w": 818,
+      "h": 822,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "a": {
+        "x": 25.9,
+        "y": 97.4,
+        "label": "A"
+      },
+      "common": {
+        "x": 48.9,
+        "y": 97.4,
+        "label": "COMMON"
+      },
+      "b": {
+        "x": 72,
+        "y": 97.4,
+        "label": "B"
+      }
+    }
+  },
+  "switch.spdt": {
+    "width": 98,
+    "height": 98,
+    "trim": {
+      "x": 103,
+      "y": 101,
+      "w": 818,
+      "h": 822,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "a": {
+        "x": 25.9,
+        "y": 97.4,
+        "label": "A"
+      },
+      "common": {
+        "x": 48.9,
+        "y": 97.4,
+        "label": "COMMON"
+      },
+      "b": {
+        "x": 72,
+        "y": 97.4,
+        "label": "B"
+      }
+    }
+  },
+  "switch.spst": {
+    "width": 98,
+    "height": 98,
+    "trim": {
+      "x": 103,
+      "y": 101,
+      "w": 818,
+      "h": 822,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "a": {
+        "x": 25.9,
+        "y": 97.4,
+        "label": "A"
+      },
+      "b": {
+        "x": 48.9,
+        "y": 97.4,
+        "label": "B"
+      }
+    }
+  },
+  "timer.ne555": {
+    "width": 76,
+    "height": 76,
+    "trim": {
+      "x": 2,
+      "y": 3,
+      "w": 1020,
+      "h": 1018,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 6.8,
+        "y": 0.3,
+        "label": "VCC",
+        "pin": 8,
+        "side": "top"
+      },
+      "discharge": {
+        "x": 27.6,
+        "y": 0.3,
+        "label": "DISCHARGE",
+        "pin": 7,
+        "side": "top"
+      },
+      "threshold": {
+        "x": 48.4,
+        "y": 0.3,
+        "label": "THRESHOLD",
+        "pin": 6,
+        "side": "top"
+      },
+      "control": {
+        "x": 69.1,
+        "y": 0.3,
+        "label": "CONTROL",
+        "pin": 5,
+        "side": "top"
+      },
+      "ground": {
+        "x": 6.8,
+        "y": 75.6,
+        "label": "GROUND",
+        "pin": 1,
+        "side": "bottom"
+      },
+      "trigger": {
+        "x": 27.6,
+        "y": 75.6,
+        "label": "TRIGGER",
+        "pin": 2,
+        "side": "bottom"
+      },
+      "output": {
+        "x": 48.4,
+        "y": 75.6,
+        "label": "OUTPUT",
+        "pin": 3,
+        "side": "bottom"
+      },
+      "reset": {
+        "x": 69.1,
+        "y": 75.6,
+        "label": "RESET",
+        "pin": 4,
+        "side": "bottom"
+      }
+    }
+  }
+};
+
+const TRIM_CACHE = new Map();
+const SPEC_CACHE = new Map();
+const INFLIGHT = new Set();
+const LISTENERS = new Set();
+
+for (const [id, entry] of Object.entries(PRECALIBRATED)) {
+  const base = getComponentSpec(id);
+  if (!base) continue;
+  if (base.imageUrl && entry.trim) {
+    TRIM_CACHE.set(base.imageUrl, entry.trim);
+  }
+  SPEC_CACHE.set(id, {
+    ...base,
+    width: entry.width,
+    height: entry.height,
+    hitbox: { x: 0, y: 0, width: entry.width, height: entry.height },
+    ports: entry.ports,
+  });
+}
+
+function notifyListeners() {
+  for (const fn of LISTENERS) {
+    try {
+      fn();
+    } catch {}
+  }
+}
+
+export function subscribePortCalibration(fn) {
+  LISTENERS.add(fn);
+  return () => LISTENERS.delete(fn);
+}
+
+export function usePortCalibrationVersion() {
+  const [ver, setVer] = useState(0);
+  useEffect(() => subscribePortCalibration(() => setVer((v) => v + 1)), []);
+  return ver;
+}
+
+export function getCachedImageTrim(imageUrl) {
+  return imageUrl ? TRIM_CACHE.get(imageUrl) || null : null;
+}
+
+function isOpaquePixel(data, idx, hasAlpha, bgR, bgG, bgB) {
+  if (hasAlpha) return data[idx + 3] > 28;
+  return (
+    Math.abs(data[idx] - bgR) +
+      Math.abs(data[idx + 1] - bgG) +
+      Math.abs(data[idx + 2] - bgB) >
+    26
+  );
+}
+
+function computeProportionalDimensions(base, trim) {
+  const natRatio = trim.w / Math.max(1, trim.h);
+  const ports = Object.values(base.ports || {});
+  const topCount = ports.filter((p) => p.y < base.height * 0.35).length;
+  const botCount = ports.filter((p) => p.y > base.height * 0.65).length;
+  const maxRowPins = Math.max(topCount, botCount);
+
+  if (maxRowPins >= 6 && natRatio >= 1.35) {
+    const w = base.width;
+    const h = Math.max(24, Math.round(w / natRatio));
+    return { width: w, height: h };
+  }
+
+  const area = Math.max(1600, base.width * base.height);
+  const width = Math.max(22, Math.round(Math.sqrt(area * natRatio)));
+  const height = Math.max(22, Math.round(Math.sqrt(area / natRatio)));
+  return { width, height };
+}
+
+export function ensureSpecCalibrated(modelId) {
+  const base = getComponentSpec(modelId);
+  if (!base || SKIP_IDS.has(base.id) || !base.imageUrl) return;
+  if (SPEC_CACHE.has(base.id) || INFLIGHT.has(base.id)) return;
+
+  INFLIGHT.add(base.id);
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.onload = () => {
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) {
+      INFLIGHT.delete(base.id);
+      return;
+    }
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0);
+      const { data } = ctx.getImageData(0, 0, w, h);
+
+      let minX = w;
+      let minY = h;
+      let maxX = -1;
+      let maxY = -1;
+      const bgR = data[0];
+      const bgG = data[1];
+      const bgB = data[2];
+      const hasAlpha = data[3] < 250;
+
+      for (let y = 0; y < h; y++) {
+        const row = y * w * 4;
+        for (let x = 0; x < w; x++) {
+          const i = row + x * 4;
+          if (isOpaquePixel(data, i, hasAlpha, bgR, bgG, bgB)) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+
+      const trim =
+        maxX >= minX && maxY >= minY
+          ? {
+              x: Math.max(0, minX - 1),
+              y: Math.max(0, minY - 1),
+              w: Math.min(w, maxX - minX + 3),
+              h: Math.min(h, maxY - minY + 3),
+              imgW: w,
+              imgH: h,
+            }
+          : { x: 0, y: 0, w, h, imgW: w, imgH: h };
+
+      TRIM_CACHE.set(base.imageUrl, trim);
+      const dims = computeProportionalDimensions(base, trim);
+
+      SPEC_CACHE.set(base.id, {
+        ...base,
+        width: dims.width,
+        height: dims.height,
+        hitbox: { x: 0, y: 0, width: dims.width, height: dims.height },
+        ports: base.ports,
+      });
+      notifyListeners();
+    } catch {
+    } finally {
+      INFLIGHT.delete(base.id);
+    }
+  };
+  img.onerror = () => {
+    INFLIGHT.delete(base.id);
+  };
+  img.src = base.imageUrl;
+}
+
+function _baseGetCalibratedSpec(modelId) {
+  const base = getComponentSpec(modelId);
+  if (!base) return null;
+  if (SKIP_IDS.has(base.id)) return base;
+  ensureSpecCalibrated(base.id);
+  return SPEC_CACHE.get(base.id) || base;
+}
+
+const _MANUAL_STORAGE_KEY = "mgix_pin_overrides";
+let _MANUAL_OVERRIDES = {};
+try {
+  const _raw = localStorage.getItem(_MANUAL_STORAGE_KEY);
+  if (_raw) _MANUAL_OVERRIDES = JSON.parse(_raw) || {};
+} catch {}
+
+function _saveManualOverrides() {
+  try {
+    localStorage.setItem(_MANUAL_STORAGE_KEY, JSON.stringify(_MANUAL_OVERRIDES));
+  } catch {}
+}
+
+export function setManualPortPosition(modelId, portName, x, y) {
+  const base = getComponentSpec(modelId);
+  const id = base?.id || modelId;
+  if (!id) return;
+  if (!_MANUAL_OVERRIDES[id]) _MANUAL_OVERRIDES[id] = {};
+  _MANUAL_OVERRIDES[id][portName] = {
+    x: Math.round(x * 10) / 10,
+    y: Math.round(y * 10) / 10,
+  };
+  _saveManualOverrides();
+  notifyListeners();
+}
+
+export function resetAllManualPortOverrides() {
+  _MANUAL_OVERRIDES = {};
+  _saveManualOverrides();
+  notifyListeners();
+}
+
+export function hasManualPortOverrides() {
+  return Object.keys(_MANUAL_OVERRIDES).length > 0;
+}
+
+export function getCalibratedSpec(modelId) {
+  const resolved = _baseGetCalibratedSpec(modelId);
+  if (!resolved || !resolved.ports) return resolved;
+  const aliasSource = OVERRIDE_ALIAS_SOURCE[resolved.id];
+  const overrides =
+    _MANUAL_OVERRIDES[resolved.id] ||
+    (aliasSource ? _MANUAL_OVERRIDES[aliasSource] : null);
+  if (!overrides) return resolved;
+  const mergedPorts = { ...resolved.ports };
+  for (const [portName, pos] of Object.entries(overrides)) {
+    if (mergedPorts[portName]) {
+      mergedPorts[portName] = { ...mergedPorts[portName], x: pos.x, y: pos.y };
+    }
+  }
+  return { ...resolved, ports: mergedPorts };
+}

@@ -1,0 +1,2574 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  getCalibratedSpec,
+  getCachedImageTrim,
+  usePortCalibrationVersion,
+} from "./utils/portCalibration.js";
+import {
+  BOARD_WIDTH,
+  BOARD_HEIGHT,
+  ALL_830_HOLES,
+  PERFBOARD_HOLES,
+  getAllComponentWorldPorts,
+  snapComponentToBreadboard,
+  findNearestBoardHole,
+} from "./utils/breadboardGeometry.js";
+import {
+  computeOrthogonalWirePath,
+  resolveEndpointPosition,
+  hitTestWire,
+} from "./utils/wireRouting.js";
+
+export function getVisualSpec(modelId) {
+  return getCalibratedSpec(modelId) || null;
+}
+
+function TrimmedComponentImage({ imageUrl, width, height }) {
+  usePortCalibrationVersion();
+  const trim = getCachedImageTrim(imageUrl);
+
+  if (!trim) {
+    return (
+      <image
+        href={imageUrl}
+        x={0}
+        y={0}
+        width={width}
+        height={height}
+        preserveAspectRatio="none"
+        pointerEvents="none"
+      />
+    );
+  }
+
+  return (
+    <svg
+      x={0}
+      y={0}
+      width={width}
+      height={height}
+      viewBox={`${trim.x} ${trim.y} ${trim.w} ${trim.h}`}
+      preserveAspectRatio="none"
+      pointerEvents="none"
+    >
+      <image href={imageUrl} x={0} y={0} width={trim.imgW} height={trim.imgH} />
+    </svg>
+  );
+}
+
+function useSmoothedValue(target, { mode = "quadratic", windowMs = 200, fps = 60, minVal = -Infinity, maxVal = Infinity, enabled = true } = {}) {
+  const numTarget = Number(target ?? 0);
+  const [displayVal, setDisplayVal] = React.useState(numTarget);
+  const stateRef = React.useRef({
+    cur: numTarget,
+    virt: numTarget,
+    target: numTarget,
+    lastArrival: performance.now(),
+    emaDt: Math.max(60, windowMs),
+    estVel: 0, // units per ms
+    initialized: false,
+  });
+
+  React.useEffect(() => {
+    const now = performance.now();
+    const s = stateRef.current;
+    if (!enabled || !Number.isFinite(numTarget)) {
+      s.cur = s.virt = s.target = numTarget;
+      s.estVel = 0;
+      s.lastArrival = now;
+      s.initialized = true;
+      setDisplayVal(numTarget);
+      return;
+    }
+    if (!s.initialized) {
+      s.cur = s.virt = s.target = numTarget;
+      s.estVel = 0;
+      s.lastArrival = now;
+      s.initialized = true;
+      setDisplayVal(numTarget);
+      return;
+    }
+    if (Math.abs(numTarget - s.target) > 1e-5) {
+      const elapsed = now - s.lastArrival;
+      if (elapsed >= 25 && elapsed <= 800) {
+        s.emaDt = Math.min(500, Math.max(55, s.emaDt * 0.7 + elapsed * 0.3));
+        const instVel = (numTarget - s.target) / elapsed;
+        // Immediately flip estimated velocity on turnaround so there is zero overshoot
+        if (s.estVel * instVel < 0) {
+          s.estVel = instVel;
+        } else {
+          s.estVel = s.estVel * 0.4 + instVel * 0.6;
+        }
+      }
+      s.target = numTarget;
+      s.lastArrival = now;
+    }
+  }, [numTarget, enabled]);
+
+  React.useEffect(() => {
+    if (!enabled) return;
+    let rafId;
+    let lastFrame = performance.now();
+
+    const step = (now) => {
+      const rawDt = now - lastFrame;
+      if (rawDt < 32) {
+        rafId = requestAnimationFrame(step);
+        return;
+      }
+      const dtMs = Math.min(64, Math.max(1, rawDt));
+      lastFrame = now;
+      const s = stateRef.current;
+
+      const sinceArrival = now - s.lastArrival;
+      const leadFactor = mode === "linear" ? 0.35 : 0.55;
+      const leadMs = Math.min(sinceArrival, s.emaDt * 1.15) * leadFactor;
+      const goal = s.target + s.estVel * leadMs;
+
+      const tau = Math.max(55, s.emaDt * (mode === "linear" ? 0.45 : 0.55));
+      const alpha = 1.0 - Math.exp(-dtMs / tau);
+      s.virt = s.virt + alpha * (goal - s.virt);
+
+      let nextVal = Math.min(maxVal, Math.max(minVal, s.virt));
+      s.cur = nextVal;
+      setDisplayVal((prev) => (Math.abs(prev - nextVal) > 0.05 ? nextVal : prev));
+      rafId = requestAnimationFrame(step);
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [enabled, mode, fps, minVal, maxVal]);
+
+  return enabled ? displayVal : numTarget;
+}
+
+function useAnimatedServoAngle(comp, state, isSimRunning) {
+  const restAngle = Number(comp.parameters?.angle ?? 90);
+  const manualLocked =
+    Boolean(comp.parameters?.manual_override) ||
+    (!isSimRunning && comp.parameters?.manual_angle !== undefined && comp.parameters?.manual_angle !== null);
+
+  const rawTarget = manualLocked && comp.parameters?.manual_angle !== undefined && comp.parameters?.manual_angle !== null
+    ? Number(comp.parameters.manual_angle)
+    : !isSimRunning
+      ? restAngle
+      : Number(state?.angle ?? restAngle);
+
+  const quantize6 = (deg) => Math.max(0, Math.min(180, Math.round(Number(deg) / 6) * 6));
+  const [stepAngle, setStepAngle] = React.useState(() => quantize6(rawTarget));
+
+  const queueRef = React.useRef({
+    steps: [],
+    curAngle: quantize6(rawTarget),
+    lastStepAt: performance.now(),
+    lastArrival: performance.now(),
+    emaDt: 650,
+    lastSig: "",
+  });
+
+  React.useEffect(() => {
+    const q = queueRef.current;
+    if (!isSimRunning || manualLocked) {
+      const snapped = quantize6(rawTarget);
+      q.steps = [];
+      q.curAngle = snapped;
+      q.lastSig = "";
+      setStepAngle(snapped);
+      return;
+    }
+
+    const now = performance.now();
+    const elapsed = now - q.lastArrival;
+    if (elapsed >= 40 && elapsed <= 4000) {
+      q.emaDt = Math.min(3000, Math.max(120, q.emaDt * 0.65 + elapsed * 0.35));
+    }
+    q.lastArrival = now;
+
+    const rawTl = Array.isArray(state?.timeline) ? state.timeline : [];
+    const seq = [];
+    for (const v of rawTl) {
+      const qv = quantize6(v);
+      if (seq.length === 0 || seq[seq.length - 1] !== qv) {
+        seq.push(qv);
+      }
+    }
+    const finalQ = quantize6(rawTarget);
+    if (seq.length === 0 || seq[seq.length - 1] !== finalQ) {
+      seq.push(finalQ);
+    }
+
+    const sig = `${seq.join(",")}|${Math.round(now / 30)}`;
+    if (sig !== q.lastSig) {
+      q.lastSig = sig;
+      const filtered = seq.filter((ang, idx) => idx > 0 || ang !== q.curAngle);
+      q.steps = filtered.slice(-8);
+      if (q.steps.length > 0 && q.curAngle === restAngle && q.steps.length > 1) {
+        const first = q.steps.shift();
+        q.curAngle = first;
+        q.lastStepAt = now;
+        setStepAngle(first);
+      }
+    }
+  }, [rawTarget, state?.timeline, isSimRunning, manualLocked, restAngle]);
+
+  React.useEffect(() => {
+    if (!isSimRunning || manualLocked) return;
+    let rafId;
+    const tick = (now) => {
+      const q = queueRef.current;
+      const rem = q.steps.length;
+      if (rem > 0) {
+        const dwellMs = Math.max(60, Math.min(850, q.emaDt / (rem + 0.35)));
+        if (now - q.lastStepAt >= dwellMs) {
+          const nextAng = q.steps.shift();
+          q.curAngle = nextAng;
+          q.lastStepAt = now;
+          setStepAngle(nextAng);
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isSimRunning, manualLocked]);
+
+  return isSimRunning && !manualLocked ? stepAngle : quantize6(rawTarget);
+}
+
+function TinkercadServoOverlay({ comp, spec, state, isSimRunning, w, h, cx }) {
+  const angle = useAnimatedServoAngle(comp, state, isSimRunning);
+  return (
+    <g pointerEvents="none">
+      {!spec?.imageUrl?.includes("micro-servo-sg90") && (
+        <g transform={`translate(${w * 0.73}, ${h * 0.50}) rotate(${angle - 90})`}>
+          <rect x={-4} y={-22} width={8} height={26} rx={4} fill="#f1f5f9" stroke="#64748b" strokeWidth={1} />
+          <circle r={4.5} fill="#cbd5e1" stroke="#475569" strokeWidth={0.9} />
+        </g>
+      )}
+      <rect x={cx - 22} y={-15} width={44} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke="#38bdf8" strokeWidth={0.8} />
+      <text x={cx} y={-6} textAnchor="middle" fill="#e2e8f0" fontSize={8.5} fontFamily="monospace" fontWeight="700">
+        {Math.round(angle)}°
+      </text>
+    </g>
+  );
+}
+
+function TinkercadServoSvg({ comp, spec, state, isSimRunning }) {
+  const angle = useAnimatedServoAngle(comp, state, isSimRunning);
+  return (
+    <svg
+      x={0}
+      y={0}
+      width={spec.width}
+      height={spec.height}
+      viewBox="2 335 1020 354"
+      preserveAspectRatio="none"
+      overflow="visible"
+      pointerEvents="none"
+    >
+      <image href="/components/micro-servo-sg90-body.png" x={0} y={0} width={1024} height={1024} />
+      <g transform={`translate(780.0, 520.0) rotate(${angle - 90}) translate(-780.0, -520.0)`}>
+        <image href="/components/micro-servo-sg90-horn.png" x={0} y={0} width={1024} height={1024} />
+      </g>
+    </svg>
+  );
+}
+
+export function TinkercadComponentSprite({ component, active = false, isSimulating = false }) {
+  usePortCalibrationVersion();
+  const modelId = component?.model_id || component?.modelId || component?.type;
+  const spec = getCalibratedSpec(modelId);
+  const w = spec?.width || 110;
+  const h = spec?.height || 110;
+  const label = spec?.label || (modelId ? modelId.split(".").pop() : "PART");
+
+  return (
+    <g>
+      {spec?.imageUrl === "/components/micro-servo-sg90.png" ? (
+        <svg x={0} y={0} width={w} height={h} viewBox="2 335 1020 354" preserveAspectRatio="none" pointerEvents="none">
+          <image href="/components/micro-servo-sg90-body.png" x={0} y={0} width={1024} height={1024} />
+          <image href="/components/micro-servo-sg90-horn.png" x={0} y={0} width={1024} height={1024} />
+        </svg>
+      ) : spec?.imageUrl ? (
+        <TrimmedComponentImage imageUrl={spec.imageUrl} width={w} height={h} />
+      ) : (
+        <g>
+          {Object.entries(spec?.ports || {}).map(([pName, pt]) => (
+            <rect
+              key={pName}
+              x={pt.x - 2.2}
+              y={pt.y - 4}
+              width={4.4}
+              height={8}
+              rx={1}
+              fill="#cbd5e1"
+              stroke="#475569"
+              strokeWidth={0.8}
+            />
+          ))}
+          <rect
+            x={6}
+            y={6}
+            width={w - 12}
+            height={h - 12}
+            rx={8}
+            fill="#1e293b"
+            stroke={active || isSimulating ? "#38bdf8" : "#64748b"}
+            strokeWidth={2.5}
+          />
+          <text
+            x={w / 2}
+            y={h / 2 + 5}
+            textAnchor="middle"
+            fill="#f8fafc"
+            fontSize={14}
+            fontFamily="monospace"
+            fontWeight="700"
+          >
+            {label}
+          </text>
+        </g>
+      )}
+    </g>
+  );
+}
+
+const BreadboardSvg = React.memo(function BreadboardSvg({
+  board,
+  hoveredNet,
+  onHoverHole,
+  onHoleClick,
+  onStartDragBoard,
+}) {
+  const isPerf =
+    board.modelId === "physical.perfboard" || board.modelId === "breadboard.perfboard";
+  const w = isPerf ? 420 : BOARD_WIDTH;
+  const h = isPerf ? 260 : BOARD_HEIGHT;
+  const holes = isPerf ? PERFBOARD_HOLES : ALL_830_HOLES;
+
+  return (
+    <g transform={`translate(${board.x}, ${board.y})`}>
+      <rect
+        x={0}
+        y={0}
+        width={w}
+        height={h}
+        rx={8}
+        fill={isPerf ? "#14532d" : "#f8fafc"}
+        stroke={isPerf ? "#166534" : "#cbd5e1"}
+        strokeWidth={2}
+        style={{ cursor: "move" }}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          onStartDragBoard?.(e, board);
+        }}
+      />
+      {!isPerf && (
+        <g pointerEvents="none">
+          <line x1={20} y1={11} x2={w - 20} y2={11} stroke="#ef4444" strokeWidth={2} />
+          <line x1={20} y1={40} x2={w - 20} y2={40} stroke="#3b82f6" strokeWidth={2} />
+          <rect x={12} y={138} width={w - 24} height={22} rx={3} fill="#e2e8f0" />
+          <line x1={20} y1={257} x2={w - 20} y2={257} stroke="#ef4444" strokeWidth={2} />
+          <line x1={20} y1={286} x2={w - 20} y2={286} stroke="#3b82f6" strokeWidth={2} />
+        </g>
+      )}
+      {holes.map((hole) => {
+        const fullNet = `${board.id}:${hole.net}`;
+        const isNetLit = hoveredNet && hoveredNet === fullNet;
+        return (
+          <g
+            key={hole.id}
+            transform={`translate(${hole.x}, ${hole.y})`}
+            style={{ cursor: "crosshair" }}
+            onMouseEnter={() => onHoverHole?.({ ...hole, boardId: board.id, worldNet: fullNet })}
+            onMouseLeave={() => onHoverHole?.(null)}
+            onMouseDown={(e) => {
+              e.stopPropagation();
+              onHoleClick?.({
+                boardId: board.id,
+                holeId: hole.id,
+                net: hole.net,
+                x: hole.x,
+                y: hole.y,
+              });
+            }}
+          >
+            {isNetLit && (
+              <circle
+                r={6.5}
+                fill="rgba(56, 189, 248, 0.28)"
+                stroke="#0284c7"
+                strokeWidth={1.2}
+                pointerEvents="none"
+              />
+            )}
+            <rect
+              x={-4}
+              y={-4}
+              width={8}
+              height={8}
+              rx={1.5}
+              fill={isNetLit ? "#0284c7" : isPerf ? "#ca8a04" : "#334155"}
+              stroke={isNetLit ? "#38bdf8" : isPerf ? "#fef08a" : "#94a3b8"}
+              strokeWidth={0.8}
+            />
+            <circle r={6.5} fill="transparent" />
+          </g>
+        );
+      })}
+    </g>
+  );
+}, (prev, next) => prev.board === next.board && prev.hoveredNet === next.hoveredNet);
+
+function TinkercadLedSvg({ comp, modelId, spec, state, isSimRunning }) {
+  const w = spec.width || 30;
+  const h = spec.height || 165;
+  const cx = w / 2;
+
+  const isRgb = modelId === "display.rgb_led";
+  const rawBright = isSimRunning && state
+    ? Number(state.brightness ?? (state.on ? 1.0 : 0.0))
+    : 0.0;
+  const bright = Math.max(0, Math.min(1, rawBright));
+  const isLit = isSimRunning && state && (state.on || bright > 0.05);
+
+  const PALETTE = {
+    red: {
+      offBody: "#8b1e24",
+      offRim: "#6b141a",
+      offStroke: "#4c0d11",
+      onBody: "#ef4444",
+      onRim: "#f87171",
+      core: "#fecaca",
+      glow: "#ef4444",
+    },
+    green: {
+      offBody: "#166534",
+      offRim: "#14532d",
+      offStroke: "#052e16",
+      onBody: "#22c55e",
+      onRim: "#4ade80",
+      core: "#bbf7d0",
+      glow: "#22c55e",
+    },
+    blue: {
+      offBody: "#1d568f",
+      offRim: "#164370",
+      offStroke: "#0f2f52",
+      onBody: "#3898ec",
+      onRim: "#60b5ff",
+      core: "#cbe8ff",
+      glow: "#38bdf8",
+    },
+    yellow: {
+      offBody: "#9a6b11",
+      offRim: "#78510a",
+      offStroke: "#4d3305",
+      onBody: "#facc15",
+      onRim: "#fde047",
+      core: "#fef9c3",
+      glow: "#facc15",
+    },
+    orange: {
+      offBody: "#9a3b12",
+      offRim: "#7c2d12",
+      offStroke: "#431407",
+      onBody: "#fb923c",
+      onRim: "#fdba74",
+      core: "#ffedd5",
+      glow: "#fb923c",
+    },
+    white: {
+      offBody: "#cbd5e1",
+      offRim: "#94a3b8",
+      offStroke: "#64748b",
+      onBody: "#f8fafc",
+      onRim: "#ffffff",
+      core: "#ffffff",
+      glow: "#f8fafc",
+    },
+  };
+
+  if (isRgb) {
+    const rawR = Math.max(0, Number(state?.red_pct || 0));
+    const rawG = Math.max(0, Number(state?.green_pct || 0));
+    const rawB = Math.max(0, Number(state?.blue_pct || 0));
+    const maxCh = Math.max(rawR, rawG, rawB);
+    const gain = maxCh >= 8 ? Math.min(4.2, 100 / maxCh) : 1;
+    const r = Math.min(255, Math.round((rawR * gain / 100) * 255));
+    const g = Math.min(255, Math.round((rawG * gain / 100) * 255));
+    const b = Math.min(255, Math.round((rawB * gain / 100) * 255));
+    const rgbOn = isSimRunning && (Boolean(state?.on) || maxCh >= 8);
+    const rgbFill = rgbOn ? `rgb(${r},${g},${b})` : "#cbd5e1";
+    const rgbRim = rgbOn ? `rgb(${Math.min(255, r + 40)},${Math.min(255, g + 40)},${Math.min(255, b + 40)})` : "#94a3b8";
+    const pRed = spec.ports?.red || { x: 4, y: 173.8 };
+    const pCath = spec.ports?.cathode || { x: 11.2, y: 189.1 };
+    const pGreen = spec.ports?.green || { x: 18.5, y: 173.8 };
+    const pBlue = spec.ports?.blue || { x: 25.6, y: 173.8 };
+    const uid = `rgb_${comp.id}`;
+
+    return (
+      <g pointerEvents="none">
+        <defs>
+          <radialGradient id={`${uid}_grad`} cx="42%" cy="35%" r="65%">
+            <stop offset="0%" stopColor={rgbOn ? "#ffffff" : "#f1f5f9"} stopOpacity={rgbOn ? 0.85 : 0.55} />
+            <stop offset="55%" stopColor={rgbFill} stopOpacity={0.95} />
+            <stop offset="100%" stopColor={rgbRim} stopOpacity={1} />
+          </radialGradient>
+        </defs>
+
+        <line x1={pRed.x} y1={44} x2={pRed.x} y2={pRed.y} stroke="#94a3b8" strokeWidth={2.1} strokeLinecap="round" />
+        <line x1={pCath.x} y1={44} x2={pCath.x} y2={pCath.y} stroke="#94a3b8" strokeWidth={2.1} strokeLinecap="round" />
+        <line x1={pGreen.x} y1={44} x2={pGreen.x} y2={pGreen.y} stroke="#94a3b8" strokeWidth={2.1} strokeLinecap="round" />
+        <line x1={pBlue.x} y1={44} x2={pBlue.x} y2={pBlue.y} stroke="#94a3b8" strokeWidth={2.1} strokeLinecap="round" />
+
+        {rgbOn && (
+          <ellipse cx={cx} cy={24} rx={19} ry={24} fill={rgbFill} opacity={0.38} />
+        )}
+
+        <path
+          d="M 4 38 L 4 16 A 12 12 0 0 1 28 16 L 28 38 Z"
+          fill={`url(#${uid}_grad)`}
+          stroke={rgbOn ? rgbRim : "#64748b"}
+          strokeWidth={1}
+        />
+        <rect
+          x={2}
+          y={37}
+          width={28}
+          height={7}
+          rx={2}
+          fill={rgbRim}
+          stroke={rgbOn ? rgbRim : "#64748b"}
+          strokeWidth={1}
+        />
+        <path
+          d="M 8 15 A 7 7 0 0 1 14 8"
+          fill="none"
+          stroke="#ffffff"
+          strokeWidth={1.6}
+          strokeLinecap="round"
+          opacity={rgbOn ? 0.85 : 0.45}
+        />
+      </g>
+    );
+  }
+
+  const colorKey = (comp.parameters?.color || "red").toLowerCase();
+  const pal = PALETTE[colorKey] || PALETTE.red;
+  const pCath = spec.ports?.cathode || { x: 7, y: 147.7 };
+  const pAnode = spec.ports?.anode || { x: 20.6, y: 162.5 };
+  const uid = `led_${comp.id}`;
+  const glowScale = isLit ? Math.max(0.35, bright) : 0;
+
+  return (
+    <g pointerEvents="none">
+      <defs>
+        <radialGradient id={`${uid}_dome`} cx="40%" cy="35%" r="65%">
+          <stop
+            offset="0%"
+            stopColor={isLit ? pal.core : "#ffffff"}
+            stopOpacity={isLit ? 0.55 + 0.4 * glowScale : 0.22}
+          />
+          <stop
+            offset="55%"
+            stopColor={isLit ? pal.onBody : pal.offBody}
+            stopOpacity={0.96}
+          />
+          <stop
+            offset="100%"
+            stopColor={isLit ? pal.onRim : pal.offRim}
+            stopOpacity={1}
+          />
+        </radialGradient>
+      </defs>
+
+      <line
+        x1={pCath.x}
+        y1={43}
+        x2={pCath.x}
+        y2={pCath.y}
+        stroke="#9ca3af"
+        strokeWidth={2.2}
+        strokeLinecap="round"
+      />
+      <line
+        x1={pCath.x - 0.5}
+        y1={43}
+        x2={pCath.x - 0.5}
+        y2={pCath.y}
+        stroke="#d1d5db"
+        strokeWidth={0.7}
+        strokeLinecap="round"
+      />
+      <path
+        d={`M ${pAnode.x} 43 L ${pAnode.x} 54 L ${pAnode.x + 1.6} 58 L ${pAnode.x} 63 L ${pAnode.x} ${pAnode.y}`}
+        fill="none"
+        stroke="#9ca3af"
+        strokeWidth={2.2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d={`M ${pAnode.x - 0.5} 43 L ${pAnode.x - 0.5} 54 L ${pAnode.x + 1.1} 58 L ${pAnode.x - 0.5} 63 L ${pAnode.x - 0.5} ${pAnode.y}`}
+        fill="none"
+        stroke="#d1d5db"
+        strokeWidth={0.7}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+
+      {isLit && (
+        <>
+          <ellipse
+            cx={cx}
+            cy={23}
+            rx={17 + 4 * glowScale}
+            ry={22 + 4 * glowScale}
+            fill={pal.glow}
+            opacity={0.28 * glowScale}
+          />
+          <ellipse
+            cx={cx}
+            cy={23}
+            rx={13}
+            ry={18}
+            fill={pal.glow}
+            opacity={0.45 * glowScale}
+          />
+        </>
+      )}
+
+      <path
+        d="M 4.5 38 L 4.5 16 A 10.5 10.5 0 0 1 25.5 16 L 25.5 38 Z"
+        fill={`url(#${uid}_dome)`}
+        stroke={isLit ? pal.onRim : pal.offStroke}
+        strokeWidth={1}
+      />
+
+      <path
+        d="M 9 37 L 9 22 L 13.5 22 L 13.5 27 L 11.5 27 L 11.5 37 Z M 18 37 L 18 25 L 20.5 25 L 20.5 37 Z"
+        fill={isLit ? "#ffffff" : "#0f172a"}
+        opacity={isLit ? 0.25 * glowScale : 0.28}
+      />
+
+      <rect
+        x={2.5}
+        y={36.5}
+        width={25}
+        height={6.5}
+        rx={1.8}
+        fill={isLit ? pal.onRim : pal.offRim}
+        stroke={isLit ? pal.onRim : pal.offStroke}
+        strokeWidth={1}
+      />
+
+      <path
+        d="M 8 15 A 6.5 6.5 0 0 1 13.5 8.5"
+        fill="none"
+        stroke="#ffffff"
+        strokeWidth={1.6}
+        strokeLinecap="round"
+        opacity={isLit ? 0.85 : 0.38}
+      />
+    </g>
+  );
+}
+
+
+const OLED_5X7 = {
+  " ": [0,0,0,0,0,0,0], "!": [4,4,4,4,4,0,4], '"': [10,10,10,0,0,0,0],
+  "#": [10,10,31,10,31,10,10], "$": [4,15,20,14,5,30,4], "%": [24,25,2,4,8,19,3],
+  "&": [12,18,20,8,21,18,13], "'": [6,4,8,0,0,0,0], "(": [2,4,8,8,8,4,2],
+  ")": [8,4,2,2,2,4,8], "*": [0,4,21,14,21,4,0], "+": [0,4,4,31,4,4,0],
+  ",": [0,0,0,0,6,4,8], "-": [0,0,0,31,0,0,0], ".": [0,0,0,0,0,6,6],
+  "/": [0,1,2,4,8,16,0], "0": [14,17,19,21,25,17,14], "1": [4,12,4,4,4,4,14],
+  "2": [14,17,1,2,4,8,31], "3": [31,2,4,2,1,17,14], "4": [2,6,10,18,31,2,2],
+  "5": [31,16,30,1,1,17,14], "6": [6,8,16,30,17,17,14], "7": [31,1,2,4,8,8,8],
+  "8": [14,17,17,14,17,17,14], "9": [14,17,17,15,1,2,12], ":": [0,6,6,0,6,6,0],
+  ";": [0,6,6,0,6,4,8], "<": [2,4,8,16,8,4,2], "=": [0,0,31,0,31,0,0],
+  ">": [8,4,2,1,2,4,8], "?": [14,17,1,2,4,0,4], "@": [14,17,1,13,21,21,14],
+  "A": [14,17,17,17,31,17,17], "B": [30,17,17,30,17,17,30], "C": [14,17,16,16,16,17,14],
+  "D": [28,18,17,17,17,18,28], "E": [31,16,16,30,16,16,31], "F": [31,16,16,30,16,16,16],
+  "G": [14,17,16,23,17,17,15], "H": [17,17,17,31,17,17,17], "I": [14,4,4,4,4,4,14],
+  "J": [7,2,2,2,2,18,12], "K": [17,18,20,24,20,18,17], "L": [16,16,16,16,16,16,31],
+  "M": [17,27,21,21,17,17,17], "N": [17,17,25,21,19,17,17], "O": [14,17,17,17,17,17,14],
+  "P": [30,17,17,30,16,16,16], "Q": [14,17,17,17,21,18,13], "R": [30,17,17,30,20,18,17],
+  "S": [15,16,16,14,1,1,30], "T": [31,4,4,4,4,4,4], "U": [17,17,17,17,17,17,14],
+  "V": [17,17,17,17,17,10,4], "W": [17,17,17,21,21,21,10], "X": [17,17,10,4,10,17,17],
+  "Y": [17,17,17,10,4,4,4], "Z": [31,1,2,4,8,16,31], "[": [14,8,8,8,8,8,14],
+  "\\": [0,16,8,4,2,1,0], "]": [14,2,2,2,2,2,14], "^": [4,10,17,0,0,0,0],
+  "_": [0,0,0,0,0,0,31], "`": [8,4,2,0,0,0,0],
+  "a": [0,0,14,1,15,17,15], "b": [16,16,22,25,17,17,30], "c": [0,0,14,16,16,17,14],
+  "d": [1,1,13,19,17,17,15], "e": [0,0,14,17,31,16,14], "f": [6,9,8,28,8,8,8],
+  "g": [0,15,17,15,1,14,0], "h": [16,16,22,25,17,17,17], "i": [4,0,12,4,4,4,14],
+  "j": [2,0,6,2,2,18,12], "k": [16,16,18,20,24,20,18], "l": [12,4,4,4,4,4,14],
+  "m": [0,0,26,21,21,17,17], "n": [0,0,22,25,17,17,17], "o": [0,0,14,17,17,17,14],
+  "p": [0,30,17,30,16,16,0], "q": [0,13,19,15,1,1,0], "r": [0,0,22,25,16,16,16],
+  "s": [0,0,14,16,14,1,30], "t": [8,8,28,8,8,9,6], "u": [0,0,17,17,17,19,13],
+  "v": [0,0,17,17,17,10,4], "w": [0,0,17,17,21,21,10], "x": [0,0,17,10,4,10,17],
+  "y": [0,17,17,15,1,14,0], "z": [0,0,31,2,4,8,31],
+};
+
+const OLED_PALETTE_HEX = [
+  "",
+  "#f8fafc", // 1: white
+  "#ef4444", // 2: red
+  "#22c55e", // 3: green
+  "#38bdf8", // 4: cyan
+  "#facc15", // 5: yellow
+  "#f97316", // 6: orange
+  "#a855f7", // 7: purple
+  "#ec4899", // 8: magenta
+  "#3b82f6", // 9: blue
+  "#4ade80", // 10: lime
+  "#2dd4bf", // 11: teal
+  "#fb7185", // 12: coral
+  "#fde047", // 13: gold
+  "#94a3b8", // 14: gray
+  "#ffffff", // 15: pure white
+];
+
+const NEOPIXEL_LED_NORM_POS = [[0.4938, 0.07679], [0.69495, 0.11937], [0.84241, 0.23816], [0.89715, 0.40023], [0.84471, 0.56363], [0.69874, 0.68391], [0.49786, 0.72849], [0.29723, 0.68567], [0.14934, 0.56714], [0.0939, 0.40382], [0.14751, 0.24075], [0.29369, 0.12109]];
+
+const SEVEN_SEG_NORM_POLYS = {
+  a: [[0.39978, 0.19329], [0.73238, 0.19329], [0.77643, 0.22378], [0.71916, 0.25427], [0.38877, 0.25427], [0.34251, 0.22378]],
+  b: [[0.80176, 0.23963], [0.84912, 0.275], [0.81388, 0.44939], [0.75, 0.48476], [0.69934, 0.44939], [0.73678, 0.275]],
+  c: [[0.74119, 0.51646], [0.79185, 0.55061], [0.7522, 0.72622], [0.68943, 0.76037], [0.63987, 0.72622], [0.67731, 0.55061]],
+  d: [[0.28084, 0.74573], [0.61123, 0.74573], [0.65749, 0.77622], [0.60022, 0.80671], [0.26762, 0.80671], [0.22357, 0.77622]],
+  e: [[0.25, 0.51646], [0.30066, 0.55061], [0.26101, 0.72622], [0.19824, 0.76037], [0.14868, 0.72622], [0.18612, 0.55061]],
+  f: [[0.31057, 0.23963], [0.36013, 0.27378], [0.32269, 0.44939], [0.25881, 0.48354], [0.20815, 0.44939], [0.2478, 0.27378]],
+  g: [[0.34031, 0.4689], [0.6707, 0.4689], [0.71696, 0.5], [0.65969, 0.5311], [0.3293, 0.5311], [0.28304, 0.5]],
+};
+
+const SEVEN_SEG_DP_NORM = [0.87685, 0.79171, 0.035];
+
+function NeoPixelRingOverlay({ state = {}, comp, w, h }) {
+  const toRgbTuple = (c) => {
+    if (Array.isArray(c)) return [Number(c[0] || 0), Number(c[1] || 0), Number(c[2] || 0)];
+    if (c && typeof c === "object") return [Number(c.r ?? c.red ?? 0), Number(c.g ?? c.green ?? 0), Number(c.b ?? c.blue ?? 0)];
+    return [0, 0, 0];
+  };
+
+  const [renderedPixels, setRenderedPixels] = useState(() =>
+    Array.isArray(state?.pixels) ? state.pixels.map(toRgbTuple) : []
+  );
+
+  const queueRef = useRef({
+    frames: [],
+    lastBatchSig: "",
+    lastStepAt: performance.now(),
+    lastArrival: performance.now(),
+    emaDt: 650,
+  });
+
+  useEffect(() => {
+    const now = performance.now();
+    const q = queueRef.current;
+    const elapsed = now - q.lastArrival;
+    if (elapsed >= 40 && elapsed <= 4000) {
+      q.emaDt = Math.min(3000, Math.max(120, q.emaDt * 0.65 + elapsed * 0.35));
+    }
+    q.lastArrival = now;
+
+    const rawTimeline = Array.isArray(state?.timeline) ? state.timeline : [];
+    const incoming =
+      rawTimeline.length > 0
+        ? rawTimeline
+            .map((fr) => (Array.isArray(fr) ? fr : fr?.pixels))
+            .filter((px) => Array.isArray(px) && px.length > 0)
+        : Array.isArray(state?.pixels) && state.pixels.length > 0
+          ? [state.pixels]
+          : [];
+
+    if (incoming.length === 0) return;
+
+    const deduped = [];
+    let prevSig = "";
+    for (const rawPx of incoming) {
+      const pxCopy = rawPx.map(toRgbTuple);
+      const sig = JSON.stringify(pxCopy);
+      if (sig !== prevSig) {
+        deduped.push(pxCopy);
+        prevSig = sig;
+      }
+    }
+
+    const batchSig = JSON.stringify(deduped);
+    if (batchSig !== q.lastBatchSig) {
+      q.lastBatchSig = batchSig;
+      q.frames = deduped.slice(-12);
+      if (q.frames.length > 0) {
+        const first = q.frames.shift();
+        q.lastStepAt = now;
+        setRenderedPixels(first);
+      }
+    }
+  }, [state?.timeline, state?.pixels]);
+
+  useEffect(() => {
+    let rafId;
+    const tick = (now) => {
+      const q = queueRef.current;
+      const rem = q.frames.length;
+      if (rem > 0) {
+        const dwellMs = Math.max(55, Math.min(850, q.emaDt / (rem + 0.35)));
+        if (now - q.lastStepAt >= dwellMs) {
+          const nextPx = q.frames.shift();
+          q.lastStepAt = now;
+          setRenderedPixels(nextPx);
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  const uid = `np_${comp?.id || "ring"}`;
+  return (
+    <g pointerEvents="none">
+      <defs>
+        <filter id={`${uid}_glow`} x="-60%" y="-60%" width="220%" height="220%">
+          <feGaussianBlur stdDeviation="2.6" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>
+      {NEOPIXEL_LED_NORM_POS.map(([nx, ny], idx) => {
+        const [r, g, b] = renderedPixels[idx] || [0, 0, 0];
+        const isOn = r > 6 || g > 6 || b > 6;
+        const cx = nx * w;
+        const cy = ny * h;
+        const fill = isOn ? `rgb(${r}, ${g}, ${b})` : "rgba(15, 23, 42, 0.35)";
+        return (
+          <g key={idx}>
+            {isOn && (
+              <circle
+                cx={cx}
+                cy={cy}
+                r={5.8}
+                fill={fill}
+                opacity={0.42}
+                filter={`url(#${uid}_glow)`}
+              />
+            )}
+            <circle
+              cx={cx}
+              cy={cy}
+              r={3.2}
+              fill={fill}
+              stroke={isOn ? "#ffffff" : "rgba(148, 163, 184, 0.45)"}
+              strokeWidth={isOn ? 0.85 : 0.5}
+            />
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+function SevenSegmentOverlay({ state, w, h }) {
+  const tl = Array.isArray(state.timeline) ? state.timeline : [];
+  const [frameIdx, setFrameIdx] = useState(0);
+
+  useEffect(() => {
+    setFrameIdx(0);
+    if (tl.length <= 1) return;
+    const stepMs = Math.max(60, Math.floor(1400 / tl.length));
+    const id = setInterval(() => {
+      setFrameIdx((prev) => (prev + 1) % tl.length);
+    }, stepMs);
+    return () => clearInterval(id);
+  }, [state.timeline]);
+
+  const activeFrame = tl.length > 0 ? tl[frameIdx % tl.length] : null;
+  const seg = activeFrame?.segments || state.segments || {};
+
+  const polyPath = (pts) =>
+    pts.map(([nx, ny], idx) => `${idx === 0 ? "M" : "L"} ${(nx * w).toFixed(2)},${(ny * h).toFixed(2)}`).join(" ") + " Z";
+
+  return (
+    <g pointerEvents="none">
+      {Object.entries(SEVEN_SEG_NORM_POLYS).map(([k, pts]) => {
+        if (!seg[k]) return null;
+        const d = polyPath(pts);
+        return (
+          <g key={k}>
+            <path d={d} fill="#ef4444" opacity={0.45} stroke="#ef4444" strokeWidth={3.2} strokeLinejoin="round" />
+            <path d={d} fill="#ff3b3b" stroke="#fecaca" strokeWidth={0.4} />
+          </g>
+        );
+      })}
+      {seg.dp && (
+        <>
+          <circle cx={SEVEN_SEG_DP_NORM[0] * w} cy={SEVEN_SEG_DP_NORM[1] * h} r={SEVEN_SEG_DP_NORM[2] * w * 1.9} fill="#ef4444" opacity={0.42} />
+          <circle cx={SEVEN_SEG_DP_NORM[0] * w} cy={SEVEN_SEG_DP_NORM[1] * h} r={SEVEN_SEG_DP_NORM[2] * w} fill="#ff3b3b" />
+        </>
+      )}
+    </g>
+  );
+}
+
+function OledDisplayOverlay({ state, w, h }) {
+  const tl = Array.isArray(state.timeline) ? state.timeline : [];
+  const [frameIdx, setFrameIdx] = useState(0);
+
+  useEffect(() => {
+    setFrameIdx(0);
+    if (tl.length <= 1) return;
+    const stepMs = Math.max(30, Math.floor(480 / tl.length));
+    const id = setInterval(() => {
+      setFrameIdx((prev) => {
+        if (prev + 1 >= tl.length) {
+          clearInterval(id);
+          return tl.length - 1;
+        }
+        return prev + 1;
+      });
+    }, stepMs);
+    return () => clearInterval(id);
+  }, [state.timeline]);
+
+  const activeFrame = tl.length > 0 ? tl[frameIdx % tl.length] : null;
+  const powered = Boolean(activeFrame ? activeFrame.powered : state.powered);
+  const lines = Array.isArray(activeFrame?.lines)
+    ? activeFrame.lines
+    : Array.isArray(state.lines)
+    ? state.lines
+    : [];
+  const gfxHex = typeof activeFrame?.gfx === "string" ? activeFrame.gfx : state.gfx || "";
+  const cgfxHex = typeof activeFrame?.cgfx === "string" ? activeFrame.cgfx : state.cgfx || "";
+
+  const brightPct = Number(state.brightness !== undefined ? state.brightness : 100);
+  const pixelOpacity = powered ? Math.max(0.15, Math.min(1.0, brightPct / 100)) : 0;
+
+  // Full glass aperture in oled-ssd1306.png (x=[72..782], y=[122..619] inside 806x820 opaque bounds)
+  const glassX = w * 0.059553;
+  const glassY = h * 0.119512;
+  const glassW = w * 0.880893;
+  const glassH = h * 0.606098;
+  const scrX = glassX + glassW * 0.025;
+  const scrY = glassY + glassH * 0.035;
+  const scrW = glassW * 0.95;
+  const scrH = glassH * 0.93;
+
+  const pxW = scrW / 128;
+  const pxH = scrH / 64;
+  const dotW = pxW * 1.02;
+  const dotH = pxH * 1.02;
+
+  const colorPaths = {};
+  const appendDot = (colIdx, gx, gy) => {
+    const px = scrX + gx * pxW;
+    const py = scrY + gy * pxH;
+    const seg = `M${px.toFixed(2)},${py.toFixed(2)}h${dotW.toFixed(2)}v${dotH.toFixed(2)}h-${dotW.toFixed(2)}Z`;
+    colorPaths[colIdx] = (colorPaths[colIdx] || "") + seg;
+  };
+
+  if (powered) {
+    if (cgfxHex && cgfxHex.length >= 8192) {
+      for (let i = 0; i < 4096; i++) {
+        const byteVal = parseInt(cgfxHex.slice(i * 2, i * 2 + 2), 16);
+        if (!byteVal) continue;
+        const c0 = (byteVal >> 4) & 0x0f;
+        const c1 = byteVal & 0x0f;
+        if (c0 > 0) {
+          const p0 = i * 2;
+          appendDot(c0, p0 & 127, p0 >> 7);
+        }
+        if (c1 > 0) {
+          const p1 = i * 2 + 1;
+          appendDot(c1, p1 & 127, p1 >> 7);
+        }
+      }
+    } else if (gfxHex && gfxHex.length >= 2048) {
+      for (let i = 0; i < 1024; i++) {
+        const byteVal = parseInt(gfxHex.slice(i * 2, i * 2 + 2), 16);
+        if (!byteVal) continue;
+        const baseIdx = i * 8;
+        for (let bit = 0; bit < 8; bit++) {
+          if (byteVal & (1 << (7 - bit))) {
+            const pIdx = baseIdx + bit;
+            appendDot(1, pIdx & 127, pIdx >> 7);
+          }
+        }
+      }
+    }
+
+    if (lines.length > 0) {
+      const rowStepDots = lines.length > 4 ? 8 : 16;
+      const rowOffsetDots = lines.length > 4 ? 1 : 4;
+      const visibleLines = lines.slice(0, 8);
+      for (let r = 0; r < visibleLines.length; r++) {
+        const rowStr = String(visibleLines[r] || "").slice(0, 21);
+        const baseDotY = r * rowStepDots + rowOffsetDots;
+        for (let c = 0; c < rowStr.length; c++) {
+          const ch = rowStr[c];
+          const glyph = OLED_5X7[ch] || OLED_5X7[" "];
+          const baseDotX = 1 + c * 6;
+          for (let gy = 0; gy < 7; gy++) {
+            const bits = glyph[gy];
+            if (!bits) continue;
+            for (let gx = 0; gx < 5; gx++) {
+              if (bits & (1 << (4 - gx))) {
+                appendDot(1, baseDotX + gx, baseDotY + gy);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Zero backlight rectangle — renders multi-color pixels directly on the OLED glass
+  return (
+    <g pointerEvents="none">
+      {Object.entries(colorPaths).map(([colIdx, dPath]) => (
+        <path
+          key={colIdx}
+          d={dPath}
+          fill={OLED_PALETTE_HEX[Number(colIdx)] || "#f8fafc"}
+          opacity={pixelOpacity.toFixed(3)}
+        />
+      ))}
+    </g>
+  );
+}
+
+function LiveComponentOverlay({ comp, modelId, spec, state, isSimRunning, onUpdateComponent }) {
+  const _safeState = state || {};
+  const _mId = comp?.modelId || comp?.type || "";
+  const _knd = spec?.kind || "";
+  const _isVolt = _knd === "voltmeter" || _mId === "instrument.voltmeter";
+  const _isAmm = _knd === "ammeter" || _mId === "instrument.ammeter";
+  const _isGas = _knd === "gas_sensor" || _mId === "sensor.gas_mq2";
+  const _isUs = _knd === "ultrasonic" || _mId === "sensor.ultrasonic_hcsr04";
+  const _isSol = _knd === "solenoid" || _mId === "actuator.solenoid";
+  const _maxStroke = Math.max(1, Number(comp?.parameters?.max_stroke_mm ?? 10));
+  const primarySmoothedVal = useSmoothedValue(
+    _isVolt ? Number(_safeState.voltage ?? 0)
+      : _isAmm ? Number(_safeState.current_a ?? 0)
+      : _isGas ? Number(_safeState.gas_ppm ?? comp?.parameters?.gas_ppm ?? 120)
+      : _isUs ? Number(_safeState.distance_cm ?? comp?.parameters?.distance_cm ?? 25)
+      : _isSol ? Number(_safeState.stroke_mm ?? 0)
+      : 0,
+    {
+      mode: _isSol ? "quadratic" : "linear",
+      windowMs: 50,
+      fps: 36,
+      minVal: _isSol ? 0 : -Infinity,
+      maxVal: _isSol ? _maxStroke : Infinity,
+      enabled: Boolean(isSimRunning) && (_isVolt || _isAmm || _isGas || _isUs || _isSol),
+    }
+  );
+  const gasVoutSmoothed = useSmoothedValue(
+    _isGas ? Number(_safeState.aout_v ?? 0) : 0,
+    {
+      mode: "linear",
+      windowMs: 50,
+      fps: 36,
+      enabled: Boolean(isSimRunning) && _isGas,
+    }
+  );
+  const [rotorDeg, setRotorDeg] = useState(0);
+  const rpm = Number(state?.rpm || 0);
+  const hasManualRpm = comp.parameters?.manual_rpm !== undefined;
+  const targetRpm = hasManualRpm ? Number(comp.parameters.manual_rpm) : (isSimRunning ? rpm : 0);
+  const activeRpm = useSmoothedValue(targetRpm, {
+    mode: "linear",
+    windowMs: 50,
+    fps: 36,
+    enabled: isSimRunning && !hasManualRpm,
+  });
+
+  useEffect(() => {
+    if (Math.abs(activeRpm) < 0.2) return;
+    let raf;
+    let last = performance.now();
+    const tick = (now) => {
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      // Exact physical angular velocity: 1 RPM = 360 deg / 60 sec = 6 deg/sec
+      const degPerSec = activeRpm * 6.0;
+      setRotorDeg((d) => (((d + degPerSec * dt) % 360) + 360) % 360);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [activeRpm]);
+
+  const w = spec.width || 80;
+  const h = spec.height || 60;
+  const cx = w / 2;
+  const cy = h / 2;
+  const kind = state?.kind || "";
+
+  // 1. Interactive Pushbuttons (hold mouse down to press, release to open)
+  if (modelId === "switch.pushbutton" || modelId === "switch.push_button_no") {
+    const pressed = Boolean(comp.initialState?.pressed ?? state?.pressed);
+    return (
+      <g
+        style={{ cursor: "pointer" }}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          onUpdateComponent?.(comp.id, { initialState: { ...(comp.initialState || {}), pressed: true } });
+        }}
+        onMouseUp={(e) => {
+          e.stopPropagation();
+          onUpdateComponent?.(comp.id, { initialState: { ...(comp.initialState || {}), pressed: false } });
+        }}
+        onMouseLeave={() => {
+          if (pressed) {
+            onUpdateComponent?.(comp.id, { initialState: { ...(comp.initialState || {}), pressed: false } });
+          }
+        }}
+      >
+        <circle
+          cx={cx}
+          cy={cy}
+          r={Math.min(w, h) * 0.28}
+          fill={pressed ? "#22c55e" : "rgba(15,23,42,0.45)"}
+          stroke={pressed ? "#86efac" : "#94a3b8"}
+          strokeWidth={1.5}
+        />
+        <text x={cx} y={h + 10} textAnchor="middle" fill={pressed ? "#4ade80" : "#94a3b8"} fontSize={8} fontFamily="monospace">
+          {pressed ? "PRESSED" : "PUSH"}
+        </text>
+      </g>
+    );
+  }
+
+  // 2. Interactive Slide / SPST / SPDT Toggle Switches (click to flip ON/OFF)
+  if (modelId === "switch.slide" || modelId === "switch.spst" || modelId === "switch.spdt") {
+    const closed = Boolean(
+      comp.initialState?.closed ?? comp.parameters?.closed ?? (Number(comp.parameters?.position ?? 0) > 0.5)
+    );
+    return (
+      <g
+        style={{ cursor: "pointer" }}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          const next = !closed;
+          onUpdateComponent?.(comp.id, {
+            initialState: { ...(comp.initialState || {}), closed: next },
+            parameters: { ...(comp.parameters || {}), closed: next, position: next ? 1 : 0 },
+          });
+        }}
+      >
+        <rect
+          x={cx - 16}
+          y={h + 2}
+          width={32}
+          height={12}
+          rx={6}
+          fill={closed ? "#065f46" : "#1e293b"}
+          stroke={closed ? "#10b981" : "#64748b"}
+          strokeWidth={1}
+        />
+        <circle cx={closed ? cx + 9 : cx - 9} cy={h + 8} r={4} fill={closed ? "#34d399" : "#94a3b8"} />
+        <text x={cx} y={h + 23} textAnchor="middle" fill={closed ? "#34d399" : "#94a3b8"} fontSize={8} fontFamily="monospace">
+          {closed ? "ON" : "OFF"}
+        </text>
+      </g>
+    );
+  }
+
+  // 3. Interactive 4-Position DIP Switch
+  if (modelId === "switch.dip_4") {
+    const bits = [1, 2, 3, 4].map((i) => Boolean(comp.parameters?.[`sw${i}`]));
+    return (
+      <g>
+        {bits.map((on, idx) => {
+          const bx = 10 + idx * ((w - 20) / 4);
+          return (
+            <rect
+              key={idx}
+              x={bx}
+              y={cy - 10}
+              width={10}
+              height={20}
+              rx={2}
+              fill={on ? "#22c55e" : "#334155"}
+              stroke="#e2e8f0"
+              strokeWidth={0.8}
+              style={{ cursor: "pointer" }}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                onUpdateComponent?.(comp.id, {
+                  parameters: { ...(comp.parameters || {}), [`sw${idx + 1}`]: !on },
+                });
+              }}
+            />
+          );
+        })}
+      </g>
+    );
+  }
+
+  // 3b. Interactive 4x4 Matrix Keypad
+  if (modelId === "switch.keypad_4x4") {
+    const keys = [
+      ["1", "2", "3", "A"],
+      ["4", "5", "6", "B"],
+      ["7", "8", "9", "C"],
+      ["*", "0", "#", "D"],
+    ];
+    const ar = Number(comp.parameters?.active_row || 0);
+    const ac = Number(comp.parameters?.active_col || 0);
+    const padW = Math.min(w * 0.72, 68);
+    const padH = Math.min(h * 0.68, 68);
+    const sx = cx - padW / 2;
+    const sy = cy - padH / 2 - 4;
+    const cw = padW / 4;
+    const ch = padH / 4;
+    return (
+      <g>
+        {keys.map((row, rIdx) =>
+          row.map((label, cIdx) => {
+            const active = ar === rIdx + 1 && ac === cIdx + 1;
+            return (
+              <g
+                key={label}
+                style={{ cursor: "pointer" }}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  onUpdateComponent?.(comp.id, {
+                    parameters: { ...(comp.parameters || {}), active_row: rIdx + 1, active_col: cIdx + 1 },
+                  });
+                }}
+                onMouseUp={(e) => {
+                  e.stopPropagation();
+                  onUpdateComponent?.(comp.id, {
+                    parameters: { ...(comp.parameters || {}), active_row: 0, active_col: 0 },
+                  });
+                }}
+              >
+                <rect
+                  x={sx + cIdx * cw + 1}
+                  y={sy + rIdx * ch + 1}
+                  width={cw - 2}
+                  height={ch - 2}
+                  rx={2}
+                  fill={active ? "#22c55e" : "rgba(15,23,42,0.78)"}
+                  stroke={active ? "#86efac" : "#475569"}
+                  strokeWidth={0.8}
+                />
+                <text
+                  x={sx + (cIdx + 0.5) * cw}
+                  y={sy + (rIdx + 0.68) * ch}
+                  textAnchor="middle"
+                  fill="#f8fafc"
+                  fontSize={7.5}
+                  fontFamily="monospace"
+                  fontWeight="700"
+                  pointerEvents="none"
+                >
+                  {label}
+                </text>
+              </g>
+            );
+          })
+        )}
+      </g>
+    );
+  }
+
+  // 3c. Interactive Rotary Encoder (- / step+push / +)
+  if (modelId === "switch.rotary_encoder") {
+    const step = Number(comp.parameters?.step_position || 0);
+    const pressed = Boolean(comp.initialState?.pressed ?? comp.parameters?.pressed);
+    return (
+      <g>
+        <g
+          style={{ cursor: "pointer" }}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            onUpdateComponent?.(comp.id, {
+              parameters: { ...(comp.parameters || {}), step_position: step - 1 },
+            });
+          }}
+        >
+          <rect x={cx - 26} y={h + 2} width={14} height={13} rx={3} fill="#1e293b" stroke="#64748b" strokeWidth={0.9} />
+          <text x={cx - 19} y={h + 11} textAnchor="middle" fill="#e2e8f0" fontSize={9} fontFamily="monospace" pointerEvents="none">-</text>
+        </g>
+        <g
+          style={{ cursor: "pointer" }}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            onUpdateComponent?.(comp.id, {
+              initialState: { ...(comp.initialState || {}), pressed: true },
+              parameters: { ...(comp.parameters || {}), pressed: true },
+            });
+          }}
+          onMouseUp={(e) => {
+            e.stopPropagation();
+            onUpdateComponent?.(comp.id, {
+              initialState: { ...(comp.initialState || {}), pressed: false },
+              parameters: { ...(comp.parameters || {}), pressed: false },
+            });
+          }}
+        >
+          <rect x={cx - 10} y={h + 2} width={20} height={13} rx={3} fill={pressed ? "#065f46" : "#0f172a"} stroke={pressed ? "#10b981" : "#38bdf8"} strokeWidth={0.9} />
+          <text x={cx} y={h + 11} textAnchor="middle" fill="#38bdf8" fontSize={8} fontFamily="monospace" pointerEvents="none">{step}</text>
+        </g>
+        <g
+          style={{ cursor: "pointer" }}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            onUpdateComponent?.(comp.id, {
+              parameters: { ...(comp.parameters || {}), step_position: step + 1 },
+            });
+          }}
+        >
+          <rect x={cx + 12} y={h + 2} width={14} height={13} rx={3} fill="#1e293b" stroke="#64748b" strokeWidth={0.9} />
+          <text x={cx + 19} y={h + 11} textAnchor="middle" fill="#e2e8f0" fontSize={9} fontFamily="monospace" pointerEvents="none">+</text>
+        </g>
+      </g>
+    );
+  }
+
+  const hasManualOverride =
+    comp.parameters?.manual_angle !== undefined ||
+    comp.parameters?.manual_rpm !== undefined ||
+    comp.parameters?.manual_buzz ||
+    comp.parameters?.manual_energized !== undefined ||
+    comp.parameters?.manual_step !== undefined;
+  if ((!isSimRunning || !state) && !hasManualOverride) return null;
+  state = state || {};
+
+  // 4 & 5. Single LED & RGB LED are rendered directly via TinkercadLedSvg
+  if (kind === "led" || modelId === "semiconductor.led" || kind === "rgb_led" || modelId === "display.rgb_led") {
+    return null;
+  }
+
+  // 6. NeoPixel 12-LED Ring
+  if (kind === "neopixel_ring" || modelId === "display.neopixel_ring_12") {
+    return <NeoPixelRingOverlay state={state} comp={comp} w={w} h={h} />;
+  }
+
+  // 7. 16x2 Character LCD Display (Bright Blue Backlight Glow + Crisp White 5x8 Dot-Matrix)
+  if (kind === "lcd_character" || modelId === "display.lcd_16x2" || modelId === "display.lcd_character") {
+    const lines = state.lines || ["", ""];
+    const bl = Number(
+      state.backlight_brightness !== undefined
+        ? state.backlight_brightness
+        : state.backlight === false
+          ? 0
+          : 1
+    );
+    const contrast = Number(state.contrast !== undefined ? state.contrast : 1.0);
+
+    const HD44780_5X8 = {
+      " ": [0,0,0,0,0,0,0,0], "!": [4,4,4,4,4,0,4,0], '"': [10,10,10,0,0,0,0,0],
+      "#": [10,10,31,10,31,10,10,0], "$": [4,15,20,14,5,30,4,0], "%": [24,25,2,4,8,19,3,0],
+      "&": [12,18,20,8,21,18,13,0], "'": [6,4,8,0,0,0,0,0], "(": [2,4,8,8,8,4,2,0],
+      ")": [8,4,2,2,2,4,8,0], "*": [0,4,21,14,21,4,0,0], "+": [0,4,4,31,4,4,0,0],
+      ",": [0,0,0,0,0,6,4,8], "-": [0,0,0,31,0,0,0,0], ".": [0,0,0,0,0,6,6,0],
+      "/": [0,1,2,4,8,16,0,0], "0": [14,17,19,21,25,17,14,0], "1": [4,12,4,4,4,4,14,0],
+      "2": [14,17,1,2,4,8,31,0], "3": [31,2,4,2,1,17,14,0], "4": [2,6,10,18,31,2,2,0],
+      "5": [31,16,30,1,1,17,14,0], "6": [6,8,16,30,17,17,14,0], "7": [31,1,2,4,8,8,8,0],
+      "8": [14,17,17,14,17,17,14,0], "9": [14,17,17,15,1,2,12,0], ":": [0,6,6,0,6,6,0,0],
+      ";": [0,6,6,0,6,4,8,0], "<": [2,4,8,16,8,4,2,0], "=": [0,0,31,0,31,0,0,0],
+      ">": [8,4,2,1,2,4,8,0], "?": [14,17,1,2,4,0,4,0], "@": [14,17,1,13,21,21,14,0],
+      "A": [14,17,17,17,31,17,17,0], "B": [30,17,17,30,17,17,30,0], "C": [14,17,16,16,16,17,14,0],
+      "D": [28,18,17,17,17,18,28,0], "E": [31,16,16,30,16,16,31,0], "F": [31,16,16,30,16,16,16,0],
+      "G": [14,17,16,23,17,17,15,0], "H": [17,17,17,31,17,17,17,0], "I": [14,4,4,4,4,4,14,0],
+      "J": [7,2,2,2,2,18,12,0], "K": [17,18,20,24,20,18,17,0], "L": [16,16,16,16,16,16,31,0],
+      "M": [17,27,21,21,17,17,17,0], "N": [17,17,25,21,19,17,17,0], "O": [14,17,17,17,17,17,14,0],
+      "P": [30,17,17,30,16,16,16,0], "Q": [14,17,17,17,21,18,13,0], "R": [30,17,17,30,20,18,17,0],
+      "S": [15,16,16,14,1,1,30,0], "T": [31,4,4,4,4,4,4,0], "U": [17,17,17,17,17,17,14,0],
+      "V": [17,17,17,17,17,10,4,0], "W": [17,17,17,21,21,21,10,0], "X": [17,17,10,4,10,17,17,0],
+      "Y": [17,17,17,10,4,4,4,0], "Z": [31,1,2,4,8,16,31,0], "[": [14,8,8,8,8,8,14,0],
+      "\\": [0,16,8,4,2,1,0,0], "]": [14,2,2,2,2,2,14,0], "^": [4,10,17,0,0,0,0,0],
+      "_": [0,0,0,0,0,0,31,0], "`": [8,4,2,0,0,0,0,0],
+      "a": [0,0,14,1,15,17,15,0], "b": [16,16,22,25,17,17,30,0], "c": [0,0,14,16,16,17,14,0],
+      "d": [1,1,13,19,17,17,15,0], "e": [0,0,14,17,31,16,14,0], "f": [6,9,8,28,8,8,8,0],
+      "g": [0,0,15,17,15,1,14], "h": [16,16,22,25,17,17,17,0], "i": [4,0,12,4,4,4,14,0],
+      "j": [2,0,6,2,2,18,12], "k": [16,16,18,20,24,20,18,0], "l": [12,4,4,4,4,4,14,0],
+      "m": [0,0,26,21,21,17,17,0], "n": [0,0,22,25,17,17,17,0], "o": [0,0,14,17,17,17,14,0],
+      "p": [0,0,30,17,30,16,16], "q": [0,0,13,19,15,1,1], "r": [0,0,22,25,16,16,16,0],
+      "s": [0,0,14,16,14,1,30,0], "t": [8,8,28,8,8,9,6,0], "u": [0,0,17,17,17,19,13,0],
+      "v": [0,0,17,17,17,10,4,0], "w": [0,0,17,17,21,21,10,0], "x": [0,0,17,10,4,10,17,0],
+      "y": [0,0,17,17,15,1,14], "z": [0,0,31,2,4,8,31,0],
+    };
+
+    const scrX = w * 0.096341;
+    const scrY = h * 0.310811;
+    const scrW = w * 0.807317;
+    const scrH = h * 0.383784;
+
+    const CELL_COLS = [[0.14878, 0.185366], [0.192683, 0.230488], [0.237805, 0.27439], [0.281707, 0.318293], [0.326829, 0.363415], [0.370732, 0.407317], [0.414634, 0.45122], [0.459756, 0.496341], [0.503659, 0.540244], [0.54878, 0.585366], [0.592683, 0.629268], [0.636585, 0.673171], [0.681707, 0.718293], [0.72561, 0.762195], [0.769512, 0.807317], [0.814634, 0.85122]];
+    const CELL_ROWS = [[0.343243, 0.497297], [0.508108, 0.662162]];
+
+    let onDotsPath = "";
+    for (let r = 0; r < 2; r++) {
+      const rowStr = String(lines[r] || "").padEnd(16, " ").slice(0, 16);
+      const [ry0, ry1] = CELL_ROWS[r];
+      const cellY = h * ry0;
+      const cellH = h * (ry1 - ry0);
+      const insetY = cellH * 0.06;
+      const dotPitchY = (cellH - insetY * 2) / 8;
+      const dotH = dotPitchY * 0.84;
+      for (let c = 0; c < 16; c++) {
+        const [cx0n, cx1n] = CELL_COLS[c];
+        const cellX = w * cx0n;
+        const cellW = w * (cx1n - cx0n);
+        const insetX = cellW * 0.07;
+        const dotPitchX = (cellW - insetX * 2) / 5;
+        const dotW = dotPitchX * 0.84;
+        const ch = rowStr[c];
+        const glyph = HD44780_5X8[ch] || HD44780_5X8[" "];
+        for (let gy = 0; gy < 8; gy++) {
+          const rowBits = glyph[gy];
+          if (!rowBits) continue;
+          const py = cellY + insetY + gy * dotPitchY;
+          for (let gx = 0; gx < 5; gx++) {
+            if (rowBits & (1 << (4 - gx))) {
+              const px = cellX + insetX + gx * dotPitchX;
+              onDotsPath += `M${px.toFixed(2)},${py.toFixed(2)}h${dotW.toFixed(2)}v${dotH.toFixed(2)}h-${dotW.toFixed(2)}Z`;
+            }
+          }
+        }
+      }
+    }
+
+    const glowOpacity = bl > 0.1 ? Math.max(0.12, Math.min(0.28, bl * 0.28)) : 0;
+    const offDimOpacity = bl <= 0.1 ? 0.48 : 0;
+    const pixelOpacity = Math.max(0.0, Math.min(1.0, contrast));
+
+    return (
+      <g pointerEvents="none">
+        {glowOpacity > 0.01 && (
+          <rect x={scrX} y={scrY} width={scrW} height={scrH} fill={`rgba(56, 189, 248, ${glowOpacity.toFixed(3)})`} />
+        )}
+        {offDimOpacity > 0.01 && (
+          <rect x={scrX} y={scrY} width={scrW} height={scrH} fill={`rgba(3, 10, 28, ${offDimOpacity.toFixed(3)})`} />
+        )}
+        {onDotsPath && pixelOpacity > 0.02 && (
+          <path d={onDotsPath} fill="#ffffff" opacity={pixelOpacity} />
+        )}
+      </g>
+    );
+  }
+
+  // 8. OLED SSD1306 Display (Transparent Overlay on Default Screen Color + Live Frame Playback)
+  if (kind === "oled_display" || modelId === "display.oled_ssd1306") {
+    return <OledDisplayOverlay state={state} w={w} h={h} />;
+  }
+
+  // 9. 7-Segment Display
+  if (kind === "seven_segment" || modelId === "display.seven_segment") {
+    return <SevenSegmentOverlay state={state} w={w} h={h} />;
+  }
+
+  // 10. DC Motor (Side-View Cylindrical Shaft) & Stepper Motor (Exact Center D-Shaft)
+  if (kind === "dc_motor" || kind === "stepper_motor" || modelId === "actuator.dc_motor" || modelId.startsWith("actuator.stepper")) {
+    const isStepper = kind === "stepper_motor" || modelId.startsWith("actuator.stepper");
+    const effRpm = activeRpm;
+    const hasManualStep = comp.parameters?.manual_step !== undefined;
+    const stepPos = hasManualStep
+      ? Number(comp.parameters.manual_step)
+      : Number(state.steps ?? comp.parameters?.step_position ?? 0);
+    const stepAng = hasManualStep
+      ? stepPos * Number(comp.parameters?.step_angle ?? 1.8)
+      : Number(state.angle ?? (stepPos * Number(comp.parameters?.step_angle ?? 1.8)));
+    const active = Math.abs(effRpm) >= 0.2 || Boolean(state.energized) || hasManualStep;
+
+    if (isStepper) {
+      // Exact measured shaft center inside trimmed stepper-motor.png: (0.4992w, 0.2893h)
+      const hubX = w * 0.4992;
+      const hubY = h * 0.2893;
+      const shaftAngle = (isSimRunning && !hasManualStep) ? rotorDeg : stepAng;
+      return (
+        <g pointerEvents="none">
+          {/* Machined steel D-shaft aligned dead-center on NEMA-17 bearing hub */}
+          <g transform={`translate(${hubX}, ${hubY}) rotate(${shaftAngle})`}>
+            <circle r={4.6} fill="#e2e8f0" stroke="#475569" strokeWidth={0.9} />
+            <rect x={-3.4} y={-4.4} width={6.8} height={1.8} rx={0.5} fill="#334155" />
+            <circle r={1.1} fill="#1e293b" />
+          </g>
+          <rect x={cx - 32} y={-15} width={64} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke={active ? "#38bdf8" : "#475569"} strokeWidth={0.8} />
+          <text x={cx} y={-6} textAnchor="middle" fill="#e2e8f0" fontSize={8} fontFamily="monospace" fontWeight="700">
+            {Math.round(((shaftAngle % 360) + 360) % 360)}° • {Math.round(Math.abs(effRpm))}RPM
+          </text>
+        </g>
+      );
+    }
+
+    // Side-view DC motor (dc-motor.png): horizontal steel shaft spans x=[0.802w .. 0.994w], centerline y=0.4987h
+    const shX = w * 0.802;
+    const shW = w * 0.192;
+    const shCy = h * 0.4987;
+    const shR = 3.4;
+    const rad = (rotorDeg * Math.PI) / 180;
+    const clipId = `dc-shaft-clip-${comp.id}`;
+    return (
+      <g pointerEvents="none">
+        <defs>
+          <clipPath id={clipId}>
+            <rect x={shX} y={shCy - shR} width={shW} height={shR * 2} rx={1.1} />
+          </clipPath>
+        </defs>
+        {/* 3D cylindrical side-view machined keyway & specular highlight bands rolling across shaft */}
+        <g clipPath={`url(#${clipId})`}>
+          {[0, (2 * Math.PI) / 3, (4 * Math.PI) / 3].map((phase, idx) => {
+            const theta = rad + phase;
+            const yOff = Math.sin(theta) * (shR - 0.6);
+            const facing = Math.cos(theta);
+            if (facing <= -0.15) return null;
+            const bandH = Math.max(0.7, 1.5 * Math.max(0.15, facing));
+            const opacity = Math.min(0.85, Math.max(0.15, facing * 0.85));
+            return (
+              <rect
+                key={idx}
+                x={shX}
+                y={shCy + yOff - bandH / 2}
+                width={shW}
+                height={bandH}
+                fill={idx === 0 ? "#1e293b" : "#f8fafc"}
+                opacity={opacity.toFixed(2)}
+              />
+            );
+          })}
+        </g>
+        <rect x={cx - 31} y={-15} width={62} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke={active ? "#38bdf8" : "#475569"} strokeWidth={0.8} />
+        <text x={cx} y={-6} textAnchor="middle" fill="#e2e8f0" fontSize={8} fontFamily="monospace" fontWeight="700">
+          {Math.round(Math.abs(effRpm))} RPM {effRpm < -0.2 ? "↺" : effRpm > 0.2 ? "↻" : ""}
+        </text>
+      </g>
+    );
+  }
+
+  // 11. Micro Servo SG90: Live angle badge overlay (horn is rendered directly in main component sprite)
+  if (kind === "servo" || modelId === "actuator.servo" || modelId === "actuator.servo_motor") {
+    return (
+      <TinkercadServoOverlay
+        comp={comp}
+        spec={spec}
+        state={state}
+        isSimRunning={isSimRunning}
+        w={w}
+        h={h}
+        cx={cx}
+      />
+    );
+  }
+
+  // 12. Digital Voltmeter & Ammeter Readouts (Auto-Ranging Red 7-Segment Panel Display)
+  if (kind === "voltmeter" || modelId === "instrument.voltmeter" || kind === "ammeter" || modelId === "instrument.ammeter") {
+    const rawVal = primarySmoothedVal;
+    const isNeg = rawVal < -1e-4;
+    let absV = Math.abs(rawVal);
+    let kPrefix = false;
+    if (absV >= 1000.0) {
+      kPrefix = true;
+      absV = absV / 1000.0;
+    }
+
+    let digits = ["0", "0", "0"];
+    let dpIdx = 1;
+    if (absV >= 1000.0) {
+      digits = ["O", "L", " "];
+      dpIdx = -1;
+    } else if (isNeg) {
+      if (absV >= 100.0) {
+        const s = Math.min(999, Math.round(absV)).toString().padStart(3, "0");
+        digits = ["-", s[0], s[1]];
+        dpIdx = -1;
+      } else if (absV >= 10.0) {
+        const s = Math.round(absV).toString().padStart(2, "0");
+        digits = ["-", s[0], s[1]];
+        dpIdx = -1;
+      } else {
+        const s = absV.toFixed(1).replace(".", "").padStart(2, "0").slice(0, 2);
+        digits = ["-", s[0], s[1]];
+        dpIdx = 1;
+      }
+    } else {
+      if (absV >= 100.0) {
+        const s = Math.min(999, Math.round(absV)).toString().padStart(3, "0");
+        digits = [s[0], s[1], s[2]];
+        dpIdx = -1;
+      } else if (absV >= 10.0) {
+        const s = absV.toFixed(1).replace(".", "").padStart(3, "0").slice(0, 3);
+        digits = [s[0], s[1], s[2]];
+        dpIdx = 1;
+      } else {
+        const s = absV.toFixed(2).replace(".", "").padStart(3, "0").slice(0, 3);
+        digits = [s[0], s[1], s[2]];
+        dpIdx = 0;
+      }
+    }
+
+    const SEG_MAP = {
+      "0": ["a", "b", "c", "d", "e", "f"],
+      "1": ["b", "c"],
+      "2": ["a", "b", "g", "e", "d"],
+      "3": ["a", "b", "g", "c", "d"],
+      "4": ["f", "g", "b", "c"],
+      "5": ["a", "f", "g", "c", "d"],
+      "6": ["a", "f", "g", "e", "c", "d"],
+      "7": ["a", "b", "c"],
+      "8": ["a", "b", "c", "d", "e", "f", "g"],
+      "9": ["a", "b", "c", "d", "f", "g"],
+      "-": ["g"],
+      "O": ["a", "b", "c", "d", "e", "f"],
+      "L": ["f", "e", "d"],
+      " ": [],
+    };
+
+    const winX = w * 0.085;
+    const winY = h * 0.14;
+    const winW = w * 0.525;
+    const winH = h * 0.48;
+    const slotW = (kPrefix ? winW * 0.84 : winW) / 3;
+
+    return (
+      <g pointerEvents="none">
+        <rect x={winX} y={winY} width={winW} height={winH} rx={2} fill="#180606" />
+        {digits.map((ch, idx) => {
+          const lit = new Set(SEG_MAP[ch] || []);
+          const dx = winX + idx * slotW;
+          return (
+            <g key={idx}>
+              {Object.entries(SEVEN_SEG_NORM_POLYS).map(([segKey, pts]) => {
+                const isOn = lit.has(segKey);
+                const polyStr = pts
+                  .map(([nx, ny]) => `${(dx + nx * slotW).toFixed(2)},${(winY + ny * winH).toFixed(2)}`)
+                  .join(" ");
+                return (
+                  <polygon
+                    key={segKey}
+                    points={polyStr}
+                    fill={isOn ? "#ff2a2a" : "#360a0a"}
+                    stroke={isOn ? "rgba(255, 68, 68, 0.45)" : "none"}
+                    strokeWidth={isOn ? 0.7 : 0}
+                  />
+                );
+              })}
+              {dpIdx === idx && (
+                <circle
+                  cx={dx + slotW * 0.90}
+                  cy={winY + winH * 0.78}
+                  r={1.4}
+                  fill="#ff2a2a"
+                />
+              )}
+            </g>
+          );
+        })}
+        {kPrefix && (
+          <text
+            x={winX + winW * 0.91}
+            y={winY + winH * 0.76}
+            textAnchor="middle"
+            fill="#ff2a2a"
+            fontSize={9.5}
+            fontFamily="monospace"
+            fontWeight="900"
+          >
+            k
+          </text>
+        )}
+      </g>
+    );
+  }
+
+  // 12b. Sensor Readouts (MQ-2 Gas Sensor & HC-SR04 Ultrasonic — 36 FPS linear smoothing)
+  if (kind === "gas_sensor" || modelId === "sensor.gas_mq2") {
+    const ppm = Math.round(primarySmoothedVal);
+    const vOut = gasVoutSmoothed;
+    const alarm = Boolean(state.alarm);
+    return (
+      <g pointerEvents="none">
+        <rect x={cx - 38} y={-15} width={76} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke={alarm ? "#ef4444" : "#38bdf8"} strokeWidth={0.8} />
+        <text x={cx} y={-6} textAnchor="middle" fill={alarm ? "#f87171" : "#e2e8f0"} fontSize={7.5} fontFamily="monospace" fontWeight="700">
+          {ppm}ppm • {vOut.toFixed(2)}V
+        </text>
+      </g>
+    );
+  }
+
+  if (kind === "ultrasonic" || modelId === "sensor.ultrasonic_hcsr04") {
+    const dist = primarySmoothedVal;
+    return (
+      <g pointerEvents="none">
+        <rect x={cx - 30} y={-15} width={60} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke="#38bdf8" strokeWidth={0.8} />
+        <text x={cx} y={-6} textAnchor="middle" fill="#e2e8f0" fontSize={8} fontFamily="monospace" fontWeight="700">
+          {dist.toFixed(0)} cm
+        </text>
+      </g>
+    );
+  }
+
+  // 12c. Linear Solenoid (36 FPS quadratic plunger travel + force readout)
+  if (kind === "solenoid" || modelId === "actuator.solenoid") {
+    const maxStroke = Math.max(1, Number(comp.parameters?.max_stroke_mm ?? 10));
+    const stroke = primarySmoothedVal;
+    const ratio = Math.min(1, Math.max(0, stroke / maxStroke));
+    const energized = Boolean(state.energized) || ratio > 0.05;
+    const travelPx = ratio * (w * 0.16);
+    return (
+      <g pointerEvents="none">
+        <rect x={w * 0.72 + travelPx} y={cy - 4.5} width={w * 0.22} height={9} rx={2} fill="#cbd5e1" stroke="#475569" strokeWidth={0.9} />
+        <rect x={cx - 34} y={-15} width={68} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke={energized ? "#22c55e" : "#475569"} strokeWidth={0.8} />
+        <text x={cx} y={-6} textAnchor="middle" fill={energized ? "#4ade80" : "#e2e8f0"} fontSize={7.5} fontFamily="monospace" fontWeight="700">
+          {stroke.toFixed(1)}mm • {Number(state.force_n ?? 0).toFixed(1)}N
+        </text>
+      </g>
+    );
+  }
+
+  // 13. Audio Buzzer (Acoustic waves centered on top aperture 0.4980w, 0.1549h — no label above buzzer)
+  if ((kind === "buzzer" || modelId === "audio.buzzer" || modelId === "actuator.buzzer") && ((isSimRunning && state.active) || comp.parameters?.manual_buzz)) {
+    const holeX = w * 0.4980;
+    const holeY = h * 0.1549;
+    const pulse = (rotorDeg % 360) / 360;
+    return (
+      <g pointerEvents="none">
+        <circle cx={holeX} cy={holeY} r={5 + pulse * 12} fill="none" stroke="#fbbf24" strokeWidth={1.4} opacity={0.9 - pulse * 0.7} />
+        <circle cx={holeX} cy={holeY} r={11 + pulse * 12} fill="none" stroke="#f59e0b" strokeWidth={1.0} opacity={0.65 - pulse * 0.55} />
+      </g>
+    );
+  }
+
+  // 14. 5V Relay SPDT (Exact PCB SMD LED Positions + Contact Pill)
+  if (kind === "relay" || modelId === "actuator.relay_5v" || modelId === "switch.relay_5v") {
+    const manualOv = comp.parameters?.manual_energized;
+    const energized = manualOv === true || manualOv === false ? manualOv : Boolean(state.energized);
+    const pwrOk = Number(state.vcc ?? 0) >= 3.5 || energized || isSimRunning;
+    // Exact measured SMD LED centers on relay-5v.png: Red=(0.1152w, 0.1561h), Green=(0.6628w, 0.1549h)
+    const redX = w * 0.1152;
+    const redY = h * 0.1561;
+    const grnX = w * 0.6628;
+    const grnY = h * 0.1549;
+    return (
+      <g pointerEvents="none">
+        {/* Top-Right Green Power SMD LED */}
+        {pwrOk && <circle cx={grnX} cy={grnY} r={5.5} fill="rgba(74,222,128,0.42)" />}
+        <rect x={grnX - 2.4} y={grnY - 1.6} width={4.8} height={3.2} rx={0.8} fill={pwrOk ? "#4ade80" : "#14532d"} />
+        {/* Top-Left Red Trigger SMD LED */}
+        {energized && <circle cx={redX} cy={redY} r={5.5} fill="rgba(248,113,113,0.48)" />}
+        <rect x={redX - 2.4} y={redY - 1.6} width={4.8} height={3.2} rx={0.8} fill={energized ? "#f87171" : "#450a0a"} />
+        {/* Contact state readout above relay */}
+        <rect x={cx - 32} y={-15} width={64} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke={energized ? "#22c55e" : "#f59e0b"} strokeWidth={0.8} />
+        <text x={cx} y={-6} textAnchor="middle" fill={energized ? "#4ade80" : "#fbbf24"} fontSize={8} fontFamily="monospace" fontWeight="700">
+          {energized ? "COM → NO" : "COM → NC"}
+        </text>
+      </g>
+    );
+  }
+
+  return null;
+}
+
+const StaticWiresLayer = React.memo(function StaticWiresLayer({ routedWires, selectedWireId }) {
+  return routedWires.map(({ wire, p1, p2, d }) => {
+    const isSel = wire.id === selectedWireId;
+    return (
+      <g key={wire.id} pointerEvents="none">
+        {isSel && (
+          <path
+            d={d}
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth={6}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity={0.5}
+          />
+        )}
+        <path
+          d={d}
+          fill="none"
+          stroke={wire.color || "#22c55e"}
+          strokeWidth={2.8}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx={p1.x} cy={p1.y} r={3.5} fill={wire.color || "#22c55e"} />
+        <circle cx={p2.x} cy={p2.y} r={3.5} fill={wire.color || "#22c55e"} />
+      </g>
+    );
+  });
+});
+
+const MemoPartPins = React.memo(function MemoPartPins({
+  compId,
+  portsWithHoles,
+  pinEditMode,
+  hoveredPortKey,
+  draggingPinPort,
+  onSelectComponent,
+  setHoveredPort,
+  setDraggingPin,
+  onStartOrFinishWire,
+}) {
+  return portsWithHoles.map((wp) => {
+    const { portKey, insertedHole, localPort } = wp;
+    const isHovered = hoveredPortKey === portKey;
+    return (
+      <g
+        key={portKey}
+        transform={`translate(${wp.x}, ${wp.y})`}
+        style={{ cursor: pinEditMode ? "move" : "crosshair" }}
+        onMouseEnter={() =>
+          setHoveredPort({
+            key: portKey,
+            worldNet: insertedHole?.worldNet || null,
+          })
+        }
+        onMouseLeave={() => setHoveredPort(null)}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          if (pinEditMode) {
+            onSelectComponent?.(compId);
+            setDraggingPin({
+              compId,
+              portName: wp.portName,
+            });
+            return;
+          }
+          onStartOrFinishWire({
+            componentId: compId,
+            portName: wp.portName,
+          });
+        }}
+      >
+        <circle r={6} fill="transparent" />
+        <circle
+          r={isHovered ? 3.2 : pinEditMode ? 2.6 : 1.8}
+          fill={insertedHole ? "#10b981" : "#f59e0b"}
+          stroke={pinEditMode ? "#38bdf8" : "#0f172a"}
+          strokeWidth={pinEditMode ? 1.1 : 0.7}
+        />
+        {(isHovered || draggingPinPort === wp.portName) && (
+          <g transform="translate(0, -16)" pointerEvents="none">
+            <rect
+              x={-54}
+              y={-11}
+              width={108}
+              height={15}
+              rx={3}
+              fill="#0f172a"
+              stroke="#38bdf8"
+              strokeWidth={1}
+            />
+            <text
+              textAnchor="middle"
+              y={0}
+              fill="#f8fafc"
+              fontSize={9}
+              fontFamily="monospace"
+            >
+              {pinEditMode && localPort
+                ? `${wp.label} (${localPort.x}, ${localPort.y})`
+                : insertedHole
+                ? `${wp.label} [${insertedHole.id}]`
+                : wp.label}
+            </text>
+          </g>
+        )}
+      </g>
+    );
+  });
+});
+
+export default function Tinkercad2DCanvas({
+  components = [],
+  wires = [],
+  selectedComponentId,
+  selectedWireId,
+  activeWireColor = "#22c55e",
+  onSelectComponent,
+  onSelectWire,
+  onMoveComponent,
+  onAddWire,
+  onDropNewComponent,
+  simState = {},
+  isSimRunning = false,
+  onUpdateComponent,
+  onCancelWireMode,
+}) {
+  const calVer = usePortCalibrationVersion();
+
+  const svgRef = useRef(null);
+  const [pan, setPan] = useState({ x: 50, y: 45 });
+  const [zoom, setZoom] = useState(0.95);
+  const [panning, setPanning] = useState(null);
+  const [draggingComp, setDraggingComp] = useState(null);
+  const [draggingPin, setDraggingPin] = useState(null);
+  const [pinEditMode, setPinEditMode] = useState(false);
+  const [copiedPins, setCopiedPins] = useState(false);
+  const [pinOverrides, setPinOverrides] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("mgix_pin_overrides") || "{}");
+    } catch {
+      return {};
+    }
+  });
+  const [snapPreviewHoles, setSnapPreviewHoles] = useState([]);
+  const [pendingWireStart, setPendingWireStart] = useState(null);
+  const [pointerWorld, setPointerWorld] = useState(null);
+  const [hoveredPort, setHoveredPort] = useState(null);
+  const [hoveredHole, setHoveredHole] = useState(null);
+
+  const getEffectiveSpec = (modelId) => {
+    const base = getCalibratedSpec(modelId);
+    if (!base) return null;
+    const ov = pinOverrides[modelId];
+    if (!ov || !base.ports) return base;
+    const nextPorts = { ...base.ports };
+    for (const [portName, coords] of Object.entries(ov)) {
+      if (nextPorts[portName]) {
+        nextPorts[portName] = { ...nextPorts[portName], x: coords.x, y: coords.y };
+      }
+    }
+    return { ...base, ports: nextPorts };
+  };
+
+  const worldToCompLocal = (wPos, comp, spec) => {
+    const rot = comp.rotation || 0;
+    const cx = spec.width / 2;
+    const cy = spec.height / 2;
+    const dx = wPos.x - comp.x - cx;
+    const dy = wPos.y - comp.y - cy;
+    const rad = (-rot * Math.PI) / 180;
+    const ux = dx * Math.cos(rad) - dy * Math.sin(rad);
+    const uy = dx * Math.sin(rad) + dy * Math.cos(rad);
+    return {
+      x: Number((ux + cx).toFixed(1)),
+      y: Number((uy + cy).toFixed(1)),
+    };
+  };
+
+  const boards = useMemo(
+    () =>
+      components.filter((c) => {
+        const id = c.modelId || c.type;
+        return (
+          id === "physical.breadboard_830" ||
+          id === "physical.perfboard" ||
+          id === "breadboard.perfboard"
+        );
+      }),
+    [components]
+  );
+
+  const placedParts = useMemo(
+    () =>
+      components.filter((c) => {
+        const id = c.modelId || c.type;
+        return (
+          id !== "physical.breadboard_830" &&
+          id !== "physical.perfboard" &&
+          id !== "breadboard.perfboard"
+        );
+      }),
+    [components]
+  );
+
+  const partGeometries = useMemo(() => {
+    return placedParts
+      .map((comp) => {
+        const modelId = comp.modelId || comp.type;
+        const spec = getEffectiveSpec(modelId);
+        if (!spec) return null;
+        const rot = comp.rotation || 0;
+        const cx = spec.width / 2;
+        const cy = spec.height / 2;
+        const hb = spec.hitbox || { x: 0, y: 0, width: spec.width, height: spec.height };
+        const rawPorts = getAllComponentWorldPorts(comp, spec);
+        const portsWithHoles = rawPorts.map((wp) => ({
+          ...wp,
+          portKey: `${comp.id}:${wp.portName}`,
+          insertedHole: findNearestBoardHole(wp.x, wp.y, boards, 2.5),
+          localPort: spec.ports?.[wp.portName] || null,
+        }));
+        return { comp, modelId, spec, rot, cx, cy, hb, portsWithHoles };
+      })
+      .filter(Boolean);
+  }, [placedParts, boards, pinOverrides, calVer]);
+
+  const routedWires = useMemo(() => {
+    return wires
+      .map((wire) => {
+        const p1 = resolveEndpointPosition(wire.from, components, boards);
+        const p2 = resolveEndpointPosition(wire.to, components, boards);
+        if (!p1 || !p2) return null;
+        return { wire, p1, p2, d: computeOrthogonalWirePath(p1, p2, wire.waypoints) };
+      })
+      .filter(Boolean);
+  }, [wires, components, boards]);
+
+  const activeHoveredNet = hoveredPort?.worldNet || hoveredHole?.worldNet || null;
+
+  const clientToWorld = (clientX, clientY) => {
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return {
+      x: (clientX - rect.left - pan.x) / zoom,
+      y: (clientY - rect.top - pan.y) / zoom,
+    };
+  };
+
+  const wireInteractionRef = React.useRef({ pendingWireStart: null, activeWireColor, onAddWire });
+  wireInteractionRef.current = { pendingWireStart, activeWireColor, onAddWire };
+
+  const handleStartOrFinishWire = React.useCallback((endpoint) => {
+    const cur = wireInteractionRef.current;
+    if (!cur.pendingWireStart) {
+      setPendingWireStart(endpoint);
+      return;
+    }
+    cur.onAddWire?.({
+      id: `wire_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      from: cur.pendingWireStart,
+      to: endpoint,
+      color: cur.activeWireColor,
+    });
+    setPendingWireStart(null);
+  }, []);
+
+  const handleMouseMove = (e) => {
+    const wPos = clientToWorld(e.clientX, e.clientY);
+    setPointerWorld(wPos);
+
+    if (draggingPin) {
+      const comp = components.find((c) => c.id === draggingPin.compId);
+      if (!comp) return;
+      const modelId = comp.modelId || comp.type;
+      const spec = getEffectiveSpec(modelId);
+      if (!spec) return;
+      const local = worldToCompLocal(wPos, comp, spec);
+      setPinOverrides((prev) => {
+        const next = {
+          ...prev,
+          [modelId]: {
+            ...(prev[modelId] || {}),
+            [draggingPin.portName]: local,
+          },
+        };
+        try {
+          localStorage.setItem("mgix_pin_overrides", JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+      return;
+    }
+
+    if (panning) {
+      setPan({
+        x: panning.origPanX + (e.clientX - panning.startX),
+        y: panning.origPanY + (e.clientY - panning.startY),
+      });
+      return;
+    }
+
+    if (draggingComp) {
+      const comp = components.find((c) => c.id === draggingComp.id);
+      if (!comp) return;
+      const rawX = wPos.x - draggingComp.offsetX;
+      const rawY = wPos.y - draggingComp.offsetY;
+
+      if (draggingComp.isBoard) {
+        onMoveComponent?.(comp.id, Math.round(rawX), Math.round(rawY));
+        return;
+      }
+
+      const spec = getEffectiveSpec(comp.modelId || comp.type);
+      const snapped = snapComponentToBreadboard(comp, rawX, rawY, boards, spec);
+      setSnapPreviewHoles(snapped.snappedHoles);
+      onMoveComponent?.(comp.id, snapped.x, snapped.y);
+    }
+  };
+
+  const handleMouseUp = () => {
+    setPanning(null);
+    setDraggingComp(null);
+    setDraggingPin(null);
+    setSnapPreviewHoles([]);
+  };
+
+  const pendingStartPos = pendingWireStart
+    ? resolveEndpointPosition(pendingWireStart, components, boards)
+    : null;
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+
+    const onNativeWheel = (e) => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const rect = svg.getBoundingClientRect();
+        const mouseX = e.clientX - rect.left;
+        const mouseY = e.clientY - rect.top;
+        const clamped = Math.max(-40, Math.min(40, e.deltaY));
+        const factor = Math.exp(-clamped * 0.008);
+
+        setZoom((prevZoom) => {
+          const nextZoom = Math.max(0.25, Math.min(3.5, prevZoom * factor));
+          const ratio = nextZoom / prevZoom;
+          setPan((prevPan) => ({
+            x: mouseX - (mouseX - prevPan.x) * ratio,
+            y: mouseY - (mouseY - prevPan.y) * ratio,
+          }));
+          return nextZoom;
+        });
+        return;
+      }
+
+      setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
+    };
+
+    svg.addEventListener("wheel", onNativeWheel, { passive: false });
+    return () => svg.removeEventListener("wheel", onNativeWheel);
+  }, []);
+
+  return (
+    <div
+      style={{
+        position: "relative",
+        flex: 1,
+        height: "100%",
+        backgroundColor: "#020617",
+        overflow: "hidden",
+        userSelect: "none",
+      }}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        const modelId = e.dataTransfer.getData("application/x-circuit-model");
+        if (!modelId) return;
+        const wPos = clientToWorld(e.clientX, e.clientY);
+        const spec = getEffectiveSpec(modelId);
+        const rawX = wPos.x - (spec?.width || 80) / 2;
+        const rawY = wPos.y - (spec?.height || 60) / 2;
+        const snapped = snapComponentToBreadboard({ modelId }, rawX, rawY, boards, spec);
+        onDropNewComponent?.(modelId, snapped.x, snapped.y);
+      }}
+    >
+      <svg
+        ref={svgRef}
+        style={{
+          width: "100%",
+          height: "100%",
+          display: "block",
+          touchAction: "none",
+          overscrollBehavior: "none",
+        }}
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          const wPos = clientToWorld(e.clientX, e.clientY);
+
+          if (pendingWireStart) {
+            const nearHole = findNearestBoardHole(wPos.x, wPos.y, boards, 10);
+            if (nearHole) {
+              handleStartOrFinishWire({
+                boardId: nearHole.boardId,
+                holeId: nearHole.id,
+                net: nearHole.net,
+                x: nearHole.x,
+                y: nearHole.y,
+              });
+              return;
+            }
+            setPendingWireStart(null);
+            onCancelWireMode?.();
+            return;
+          }
+
+          const hitWire = wires.find((w) =>
+            hitTestWire(wPos.x, wPos.y, w, components, boards, 7)
+          );
+          if (hitWire) {
+            onSelectWire?.(hitWire.id);
+            return;
+          }
+
+          onSelectComponent?.(null);
+          onSelectWire?.(null);
+          setPanning({
+            startX: e.clientX,
+            startY: e.clientY,
+            origPanX: pan.x,
+            origPanY: pan.y,
+          });
+        }}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+      >
+        <defs>
+          <pattern id="canvasGrid" width={30} height={30} patternUnits="userSpaceOnUse">
+            <path d="M 30 0 L 0 0 0 30" fill="none" stroke="#0f172a" strokeWidth={1} />
+          </pattern>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#canvasGrid)" />
+
+        <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
+          {boards.map((board) => (
+            <BreadboardSvg
+              key={board.id}
+              board={board}
+              hoveredNet={activeHoveredNet}
+              onHoverHole={setHoveredHole}
+              onHoleClick={handleStartOrFinishWire}
+              onStartDragBoard={(e, b) => {
+                const wPos = clientToWorld(e.clientX, e.clientY);
+                onSelectComponent?.(b.id);
+                setDraggingComp({
+                  id: b.id,
+                  isBoard: true,
+                  offsetX: wPos.x - b.x,
+                  offsetY: wPos.y - b.y,
+                });
+              }}
+            />
+          ))}
+
+          {partGeometries.map(({ comp, modelId, spec, rot, cx, cy, hb, portsWithHoles }) => {
+            const isSelected = comp.id === selectedComponentId;
+
+            return (
+              <g key={comp.id}>
+                <g transform={`translate(${comp.x}, ${comp.y}) rotate(${rot}, ${cx}, ${cy})`}>
+                  {(modelId === "semiconductor.led" || modelId === "display.rgb_led") ? (
+                    <TinkercadLedSvg
+                      comp={comp}
+                      modelId={modelId}
+                      spec={spec}
+                      state={simState?.componentStates?.[comp.id]}
+                      isSimRunning={isSimRunning}
+                    />
+                  ) : spec.imageUrl === "/components/micro-servo-sg90.png" ? (
+                    <TinkercadServoSvg
+                      comp={comp}
+                      spec={spec}
+                      state={simState?.componentStates?.[comp.id]}
+                      isSimRunning={isSimRunning}
+                    />
+                  ) : spec.imageUrl ? (
+                    <TrimmedComponentImage
+                      imageUrl={spec.imageUrl}
+                      width={spec.width}
+                      height={spec.height}
+                    />
+                  ) : (
+                    <g pointerEvents="none">
+                      <rect
+                        x={hb.x}
+                        y={hb.y}
+                        width={hb.width}
+                        height={hb.height}
+                        rx={4}
+                        fill="#1e293b"
+                        stroke="#64748b"
+                        strokeWidth={1.5}
+                      />
+                      <text
+                        x={cx}
+                        y={cy + 4}
+                        textAnchor="middle"
+                        fill="#e2e8f0"
+                        fontSize={10}
+                        fontFamily="monospace"
+                      >
+                        {spec.label || spec.id.split(".")[1]}
+                      </text>
+                    </g>
+                  )}
+
+                  <rect
+                    x={hb.x}
+                    y={hb.y}
+                    width={hb.width}
+                    height={hb.height}
+                    rx={4}
+                    fill="transparent"
+                    stroke={isSelected ? "#38bdf8" : "transparent"}
+                    strokeWidth={isSelected ? 2 : 0}
+                    strokeDasharray={isSelected ? "4 2" : undefined}
+                    pointerEvents="all"
+                    style={{ cursor: "grab" }}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      const wPos = clientToWorld(e.clientX, e.clientY);
+                      onSelectComponent?.(comp.id);
+                      setDraggingComp({
+                        id: comp.id,
+                        isBoard: false,
+                        offsetX: wPos.x - comp.x,
+                        offsetY: wPos.y - comp.y,
+                      });
+                    }}
+                  />
+
+                  <LiveComponentOverlay
+                    comp={comp}
+                    modelId={modelId}
+                    spec={spec}
+                    state={simState?.componentStates?.[comp.id]}
+                    isSimRunning={isSimRunning}
+                    onUpdateComponent={onUpdateComponent}
+                  />
+                </g>
+
+                <MemoPartPins
+                  compId={comp.id}
+                  portsWithHoles={portsWithHoles}
+                  pinEditMode={pinEditMode}
+                  hoveredPortKey={hoveredPort?.key?.startsWith(`${comp.id}:`) ? hoveredPort.key : null}
+                  draggingPinPort={draggingPin?.compId === comp.id ? draggingPin.portName : null}
+                  onSelectComponent={onSelectComponent}
+                  setHoveredPort={setHoveredPort}
+                  setDraggingPin={setDraggingPin}
+                  onStartOrFinishWire={handleStartOrFinishWire}
+                />
+              </g>
+            );
+          })}
+
+          {snapPreviewHoles.map(({ portName, hole }) => (
+            <circle
+              key={`snap_${portName}_${hole.id}`}
+              cx={hole.worldX}
+              cy={hole.worldY}
+              r={7}
+              fill="rgba(16, 185, 129, 0.25)"
+              stroke="#10b981"
+              strokeWidth={2}
+              pointerEvents="none"
+            />
+          ))}
+
+          <StaticWiresLayer routedWires={routedWires} selectedWireId={selectedWireId} />
+
+          {pendingStartPos && pointerWorld && (
+            <path
+              d={computeOrthogonalWirePath(pendingStartPos, pointerWorld)}
+              fill="none"
+              stroke={activeWireColor}
+              strokeWidth={2.5}
+              strokeDasharray="5 4"
+              pointerEvents="none"
+            />
+          )}
+        </g>
+      </svg>
+
+      {pinEditMode && (
+        <div
+          style={{
+            position: "absolute",
+            top: 12,
+            left: "50%",
+            transform: "translateX(-50%)",
+            backgroundColor: "rgba(15, 23, 42, 0.95)",
+            border: "1px solid #f59e0b",
+            color: "#fef3c7",
+            padding: "6px 14px",
+            borderRadius: 999,
+            fontSize: 12,
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+          }}
+        >
+          <span>Pin Move Mode ON — drag any yellow dot onto its exact pin</span>
+          <span
+            role="button"
+            tabIndex={0}
+            onClick={() => setPinEditMode(false)}
+            style={{
+              padding: "2px 8px",
+              borderRadius: 4,
+              backgroundColor: "#f59e0b",
+              color: "#0f172a",
+              fontWeight: 700,
+              cursor: "pointer",
+              fontSize: 11,
+            }}
+          >
+            Done
+          </span>
+        </div>
+      )}
+
+      {pendingWireStart && !pinEditMode && (
+        <div
+          style={{
+            position: "absolute",
+            top: 12,
+            left: "50%",
+            transform: "translateX(-50%)",
+            backgroundColor: "rgba(15, 23, 42, 0.95)",
+            border: "1px solid #38bdf8",
+            color: "#e0f2fe",
+            padding: "6px 12px",
+            borderRadius: 999,
+            fontSize: 12,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+          }}
+        >
+          <span>Click destination pin or breadboard hole</span>
+          <span
+            role="button"
+            tabIndex={0}
+            onClick={() => setPendingWireStart(null)}
+            style={{
+              padding: "2px 7px",
+              borderRadius: 4,
+              backgroundColor: "#1e293b",
+              color: "#94a3b8",
+              cursor: "pointer",
+              fontSize: 11,
+            }}
+          >
+            Cancel
+          </span>
+        </div>
+      )}
+
+      {hoveredHole && (
+        <div
+          style={{
+            position: "absolute",
+            bottom: 12,
+            right: 12,
+            backgroundColor: "rgba(15, 23, 42, 0.92)",
+            border: "1px solid #1e293b",
+            padding: "5px 10px",
+            borderRadius: 6,
+            fontSize: 11,
+            fontFamily: "monospace",
+            color: "#38bdf8",
+          }}
+        >
+          Hole {hoveredHole.id} | Net {hoveredHole.net}
+        </div>
+      )}
+
+      <div
+        style={{
+          position: "absolute",
+          bottom: 12,
+          left: 12,
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          backgroundColor: "rgba(15, 23, 42, 0.92)",
+          border: "1px solid #1e293b",
+          padding: "5px 10px",
+          borderRadius: 8,
+          fontSize: 12,
+          color: "#cbd5e1",
+        }}
+      >
+        <span
+          role="button"
+          tabIndex={0}
+          onClick={() => setZoom((z) => Math.max(0.35, z - 0.15))}
+          style={{ cursor: "pointer", padding: "0 4px" }}
+        >
+          -
+        </span>
+        <span style={{ fontFamily: "monospace" }}>{Math.round(zoom * 100)}%</span>
+        <span
+          role="button"
+          tabIndex={0}
+          onClick={() => setZoom((z) => Math.min(2.5, z + 0.15))}
+          style={{ cursor: "pointer", padding: "0 4px" }}
+        >
+          +
+        </span>
+        <span
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            setPan({ x: 50, y: 45 });
+            setZoom(0.95);
+          }}
+          style={{
+            marginLeft: 4,
+            paddingLeft: 8,
+            borderLeft: "1px solid #334155",
+            color: "#94a3b8",
+            cursor: "pointer",
+          }}
+        >
+          Reset
+        </span>
+        <span
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            setPendingWireStart(null);
+            setPinEditMode((m) => !m);
+          }}
+          style={{
+            marginLeft: 4,
+            padding: "2px 8px",
+            borderRadius: 5,
+            backgroundColor: pinEditMode ? "#f59e0b" : "#1e293b",
+            color: pinEditMode ? "#0f172a" : "#fbbf24",
+            border: "1px solid #f59e0b",
+            fontWeight: 700,
+            cursor: "pointer",
+            fontSize: 11,
+          }}
+        >
+          {pinEditMode ? "Move Pins: ON" : "Move Pins"}
+        </span>
+        {pinEditMode && (
+          <>
+            <span
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                navigator.clipboard?.writeText(JSON.stringify(pinOverrides, null, 2));
+                setCopiedPins(true);
+                setTimeout(() => setCopiedPins(false), 1800);
+              }}
+              style={{
+                padding: "2px 7px",
+                borderRadius: 5,
+                backgroundColor: "#0284c7",
+                color: "#fff",
+                cursor: "pointer",
+                fontSize: 11,
+              }}
+            >
+              {copiedPins ? "Copied!" : "Copy JSON"}
+            </span>
+            <span
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                setPinOverrides({});
+                try {
+                  localStorage.removeItem("mgix_pin_overrides");
+                } catch {}
+              }}
+              style={{
+                padding: "2px 7px",
+                borderRadius: 5,
+                backgroundColor: "#1e293b",
+                color: "#94a3b8",
+                cursor: "pointer",
+                fontSize: 11,
+              }}
+            >
+              Clear
+            </span>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

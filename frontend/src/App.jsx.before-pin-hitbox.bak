@@ -1,0 +1,2592 @@
+import VirtualTestbench from "./VirtualTestbench.jsx";
+import Tinkercad2D, {
+
+  getVisualSpec,
+  getVisualHitbox,
+  getMergedComponentPorts,
+  getVisualTerminalPositions,
+  resolveBackendPortId,
+  getIcPinTelemetry,
+  isPointInComponentSilhouette,
+  isPointInInteractiveActuator,
+  TinkercadComponentSprite,
+  BOARD_WIDTH,
+  BOARD_HEIGHT,
+  nearestBreadboardHole,
+} from "./tinkercad2d.jsx";
+import { useEffect, useMemo, useRef, useState } from "react";
+
+
+function computeBreadboardSnap(item, seedPos, comps = []) {
+  const board = comps.find((c) => c.model_id === "physical.breadboard_830");
+  if (!board || !seedPos) return { position: seedPos };
+  const bx = board.position?.x || 0;
+  const by = board.position?.y || 0;
+  const hole = nearestBreadboardHole(seedPos.x - bx, seedPos.y - by, 24);
+  if (!hole) return { position: seedPos };
+  return { position: { x: bx + hole.x, y: by + hole.y }, holeId: hole.id };
+}
+
+const LIBRARY_GROUPS = [
+  { id: "power", label: "Power & References", short: "Power", raw: ["source", "reference"] },
+  { id: "passives", label: "Passives", short: "Passives", raw: ["passive"] },
+  { id: "semiconductors", label: "Semiconductors & ICs", short: "ICs & Semi", raw: ["semiconductor", "analog", "ic"] },
+  { id: "mcu", label: "Microcontrollers", short: "MCUs", raw: ["mcu"] },
+  { id: "switches_sensors", label: "Switches & Sensors", short: "Sensors", raw: ["switch", "sensor"] },
+  { id: "actuators", label: "Actuators & Motors", short: "Motors", raw: ["actuator", "audio"] },
+  { id: "digital_io", label: "Displays, Digital & I/O", short: "Digital I/O", raw: ["display", "digital", "interface", "communication", "memory", "rf"] },
+  { id: "robotics", label: "Robotics & Vehicles", short: "Robotics", raw: ["robotics"] },
+  { id: "mechanical", label: "Mechanical & Drivetrain", short: "Mech", raw: ["mechanical"] },
+  { id: "boards", label: "Prototyping Boards", short: "Boards", raw: ["physical"] },
+];
+
+const WIRE_PALETTE = [
+  { id: "auto", label: "Auto / Heatmap (0)", color: "#22c55e" },
+  { id: "black", label: "Black — GND (1)", color: "#1e293b" },
+  { id: "red", label: "Red — +VCC (2)", color: "#ef4444" },
+  { id: "orange", label: "Orange (3)", color: "#f97316" },
+  { id: "yellow", label: "Yellow (4)", color: "#eab308" },
+  { id: "green", label: "Green — Signal (5)", color: "#22c55e" },
+  { id: "turquoise", label: "Turquoise (6)", color: "#06b6d4" },
+  { id: "blue", label: "Blue (7)", color: "#3b82f6" },
+  { id: "purple", label: "Purple (8)", color: "#a855f7" },
+  { id: "white", label: "White (9)", color: "#f8fafc" },
+];
+
+function getLibraryGroup(model) {
+  const cat = (model?.category || "").toLowerCase();
+  const found = LIBRARY_GROUPS.find((g) => g.raw.includes(cat));
+  return found || { id: "other", label: "Other Elements", short: "Other", raw: [cat] };
+}
+
+const API = "http://127.0.0.1:8000";
+const SVG_W = 1360;
+const SVG_H = 820;
+
+async function api(path, options = {}) {
+  let finalOptions = options;
+  if (options?.body && typeof options.body === "string") {
+    try {
+      const parsed = JSON.parse(options.body);
+      const expObj = parsed?.experiment || (parsed?.components && parsed?.connections ? parsed : null);
+      if (expObj?.components && expObj?.connections) {
+        const compLookup = new Map(expObj.components.map((c) => [c.id, c]));
+        expObj.connections = expObj.connections.map((conn) => ({
+          ...conn,
+          endpoints: (conn.endpoints || []).map((ep) => {
+            if (!ep?.component_id || !ep?.port_id) return ep;
+            const comp = compLookup.get(ep.component_id);
+            if (!comp) return ep;
+            return {
+              ...ep,
+              port_id: resolveBackendPortId(comp.model_id, ep.port_id, comp.ports || []),
+            };
+          }),
+        }));
+        finalOptions = { ...options, body: JSON.stringify(parsed) };
+      }
+    } catch (_) {}
+  }
+  const response = await fetch(API + path, {
+    ...finalOptions,
+    headers: {
+      "Content-Type": "application/json",
+      ...finalOptions.headers,
+    },
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(
+      typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)
+    );
+  }
+  return data;
+}
+
+const DEFAULTS = {
+  "passive.resistor": { resistance: 1000 },
+  "passive.capacitor": { capacitance: 1e-6 },
+  "passive.ceramic_capacitor": { capacitance: 1e-7 },
+  "actuator.dc_motor": { resistance: 12, inductance: 0.002 },
+  "audio.buzzer": { resistance: 100 },
+  "passive.inductor": { inductance: 0.01 },
+  "source.voltage_ideal": { voltage: 5 },
+  "source.current_ideal": { current: 0.001 },
+  "semiconductor.diode": { saturation_current: 1e-14, emission_coefficient: 1 },
+  "semiconductor.led": { saturation_current: 1e-20, emission_coefficient: 2 },
+  "semiconductor.bjt_npn": { saturation_current: 1e-16, forward_beta: 100, early_voltage: 100 },
+  "passive.potentiometer": { resistance: 10000, position: 0.5 },
+};
+
+const PREFIX = {
+  "passive.resistor": "R",
+  "passive.capacitor": "C",
+  "passive.ceramic_capacitor": "C",
+  "actuator.dc_motor": "M",
+  "audio.buzzer": "BZ",
+  "passive.inductor": "L",
+  "source.voltage_ideal": "V",
+  "source.current_ideal": "I",
+  "semiconductor.diode": "D",
+  "semiconductor.led": "LED",
+  "semiconductor.bjt_npn": "Q",
+  "passive.potentiometer": "POT",
+  "switch.push_button_no": "SW",
+  "reference.electrical_ground": "GND",
+};
+
+const BREADBOARD_ID = "physical.breadboard_830";
+const BB_SIZE = { width: 900, height: 299 };
+const BB_EXACT_HOLES = {"P1-1":[48.55,21.43],"P1-2":[62.12,21.43],"P1-3":[76.22,21.43],"P1-4":[89.79,21.43],"P1-5":[103.89,21.43],"P1-6":[131.55,21.43],"P1-7":[145.13,21.43],"P1-8":[159.22,21.43],"P1-9":[172.8,21.43],"P1-10":[186.89,21.43],"P1-11":[214.04,21.43],"P1-12":[228.13,21.43],"P1-13":[242.23,21.43],"P1-14":[255.8,21.43],"P1-15":[269.37,21.43],"P1-16":[297.56,21.43],"P1-17":[311.14,21.43],"P1-18":[324.71,21.43],"P1-19":[338.81,21.43],"P1-20":[352.38,21.43],"P1-21":[380.05,21.43],"P1-22":[394.14,21.43],"P1-23":[407.71,21.43],"P1-24":[421.81,21.43],"P1-25":[435.38,21.43],"P1-26":[463.05,21.43],"P1-27":[477.15,21.43],"P1-28":[490.72,21.43],"P1-29":[504.29,21.43],"P1-30":[518.39,21.43],"P1-31":[546.06,21.43],"P1-32":[559.63,21.43],"P1-33":[573.72,21.43],"P1-34":[587.82,21.43],"P1-35":[601.39,21.43],"P1-36":[629.06,21.43],"P1-37":[642.63,21.43],"P1-38":[656.73,21.43],"P1-39":[670.3,21.43],"P1-40":[684.4,21.43],"P1-41":[712.06,21.43],"P1-42":[725.64,21.43],"P1-43":[739.73,21.43],"P1-44":[753.31,21.43],"P1-45":[767.4,21.43],"P1-46":[794.55,21.43],"P1-47":[808.64,21.43],"P1-48":[822.74,21.43],"P1-49":[836.31,21.43],"P1-50":[849.88,21.43],"P2-1":[48.55,35.02],"P2-2":[62.12,35.02],"P2-3":[76.22,35.02],"P2-4":[89.79,35.02],"P2-5":[103.89,35.02],"P2-6":[131.55,35.02],"P2-7":[145.13,35.02],"P2-8":[159.22,35.02],"P2-9":[172.8,35.02],"P2-10":[186.89,35.02],"P2-11":[214.04,35.02],"P2-12":[228.13,35.02],"P2-13":[242.23,35.02],"P2-14":[255.8,35.02],"P2-15":[269.37,35.02],"P2-16":[297.56,35.02],"P2-17":[311.14,35.02],"P2-18":[324.71,35.02],"P2-19":[338.81,35.02],"P2-20":[352.38,35.02],"P2-21":[380.05,35.02],"P2-22":[394.14,35.02],"P2-23":[407.71,35.02],"P2-24":[421.81,35.02],"P2-25":[435.38,35.02],"P2-26":[463.05,35.02],"P2-27":[477.15,35.02],"P2-28":[490.72,35.02],"P2-29":[504.29,35.02],"P2-30":[518.39,35.02],"P2-31":[546.06,35.02],"P2-32":[559.63,35.02],"P2-33":[573.72,35.02],"P2-34":[587.82,35.02],"P2-35":[601.39,35.02],"P2-36":[629.06,35.02],"P2-37":[642.63,35.02],"P2-38":[656.73,35.02],"P2-39":[670.3,35.02],"P2-40":[684.4,35.02],"P2-41":[712.06,35.02],"P2-42":[725.64,35.02],"P2-43":[739.73,35.02],"P2-44":[753.31,35.02],"P2-45":[767.4,35.02],"P2-46":[794.55,35.02],"P2-47":[808.64,35.02],"P2-48":[822.74,35.02],"P2-49":[836.31,35.02],"P2-50":[849.88,35.02],"A1":[34.64,72.66],"A2":[48.47,72.66],"A3":[62.29,72.66],"A4":[76.11,72.66],"A5":[89.93,72.66],"A6":[103.75,72.66],"A7":[117.58,72.66],"A8":[131.4,72.66],"A9":[145.22,72.66],"A10":[159.04,72.66],"A11":[172.86,72.66],"A12":[186.68,72.66],"A13":[200.51,72.66],"A14":[214.33,72.66],"A15":[228.15,72.66],"A16":[241.97,72.66],"A17":[255.79,72.66],"A18":[269.61,72.66],"A19":[283.44,72.66],"A20":[297.26,72.66],"A21":[311.08,72.66],"A22":[324.9,72.66],"A23":[338.72,72.66],"A24":[352.55,72.66],"A25":[366.37,72.66],"A26":[380.19,72.66],"A27":[394.01,72.66],"A28":[407.83,72.66],"A29":[421.65,72.66],"A30":[435.48,72.66],"A31":[449.3,72.66],"A32":[463.12,72.66],"A33":[476.94,72.66],"A34":[490.76,72.66],"A35":[504.59,72.66],"A36":[518.41,72.66],"A37":[532.23,72.66],"A38":[546.05,72.66],"A39":[559.87,72.66],"A40":[573.69,72.66],"A41":[587.52,72.66],"A42":[601.34,72.66],"A43":[615.16,72.66],"A44":[628.98,72.66],"A45":[642.8,72.66],"A46":[656.63,72.66],"A47":[670.45,72.66],"A48":[684.27,72.66],"A49":[698.09,72.66],"A50":[711.91,72.66],"A51":[725.73,72.66],"A52":[739.56,72.66],"A53":[753.38,72.66],"A54":[767.2,72.66],"A55":[781.02,72.66],"A56":[794.84,72.66],"A57":[808.66,72.66],"A58":[822.49,72.66],"A59":[836.31,72.66],"A60":[850.13,72.66],"A61":[863.95,72.66],"B1":[34.64,86.28],"B2":[48.47,86.28],"B3":[62.29,86.28],"B4":[76.11,86.28],"B5":[89.93,86.28],"B6":[103.75,86.28],"B7":[117.58,86.28],"B8":[131.4,86.28],"B9":[145.22,86.28],"B10":[159.04,86.28],"B11":[172.86,86.28],"B12":[186.68,86.28],"B13":[200.51,86.28],"B14":[214.33,86.28],"B15":[228.15,86.28],"B16":[241.97,86.28],"B17":[255.79,86.28],"B18":[269.61,86.28],"B19":[283.44,86.28],"B20":[297.26,86.28],"B21":[311.08,86.28],"B22":[324.9,86.28],"B23":[338.72,86.28],"B24":[352.55,86.28],"B25":[366.37,86.28],"B26":[380.19,86.28],"B27":[394.01,86.28],"B28":[407.83,86.28],"B29":[421.65,86.28],"B30":[435.48,86.28],"B31":[449.3,86.28],"B32":[463.12,86.28],"B33":[476.94,86.28],"B34":[490.76,86.28],"B35":[504.59,86.28],"B36":[518.41,86.28],"B37":[532.23,86.28],"B38":[546.05,86.28],"B39":[559.87,86.28],"B40":[573.69,86.28],"B41":[587.52,86.28],"B42":[601.34,86.28],"B43":[615.16,86.28],"B44":[628.98,86.28],"B45":[642.8,86.28],"B46":[656.63,86.28],"B47":[670.45,86.28],"B48":[684.27,86.28],"B49":[698.09,86.28],"B50":[711.91,86.28],"B51":[725.73,86.28],"B52":[739.56,86.28],"B53":[753.38,86.28],"B54":[767.2,86.28],"B55":[781.02,86.28],"B56":[794.84,86.28],"B57":[808.66,86.28],"B58":[822.49,86.28],"B59":[836.31,86.28],"B60":[850.13,86.28],"B61":[863.95,86.28],"C1":[34.64,99.87],"C2":[48.47,99.87],"C3":[62.29,99.87],"C4":[76.11,99.87],"C5":[89.93,99.87],"C6":[103.75,99.87],"C7":[117.58,99.87],"C8":[131.4,99.87],"C9":[145.22,99.87],"C10":[159.04,99.87],"C11":[172.86,99.87],"C12":[186.68,99.87],"C13":[200.51,99.87],"C14":[214.33,99.87],"C15":[228.15,99.87],"C16":[241.97,99.87],"C17":[255.79,99.87],"C18":[269.61,99.87],"C19":[283.44,99.87],"C20":[297.26,99.87],"C21":[311.08,99.87],"C22":[324.9,99.87],"C23":[338.72,99.87],"C24":[352.55,99.87],"C25":[366.37,99.87],"C26":[380.19,99.87],"C27":[394.01,99.87],"C28":[407.83,99.87],"C29":[421.65,99.87],"C30":[435.48,99.87],"C31":[449.3,99.87],"C32":[463.12,99.87],"C33":[476.94,99.87],"C34":[490.76,99.87],"C35":[504.59,99.87],"C36":[518.41,99.87],"C37":[532.23,99.87],"C38":[546.05,99.87],"C39":[559.87,99.87],"C40":[573.69,99.87],"C41":[587.52,99.87],"C42":[601.34,99.87],"C43":[615.16,99.87],"C44":[628.98,99.87],"C45":[642.8,99.87],"C46":[656.63,99.87],"C47":[670.45,99.87],"C48":[684.27,99.87],"C49":[698.09,99.87],"C50":[711.91,99.87],"C51":[725.73,99.87],"C52":[739.56,99.87],"C53":[753.38,99.87],"C54":[767.2,99.87],"C55":[781.02,99.87],"C56":[794.84,99.87],"C57":[808.66,99.87],"C58":[822.49,99.87],"C59":[836.31,99.87],"C60":[850.13,99.87],"C61":[863.95,99.87],"D1":[34.64,113.95],"D2":[48.47,113.95],"D3":[62.29,113.95],"D4":[76.11,113.95],"D5":[89.93,113.95],"D6":[103.75,113.95],"D7":[117.58,113.95],"D8":[131.4,113.95],"D9":[145.22,113.95],"D10":[159.04,113.95],"D11":[172.86,113.95],"D12":[186.68,113.95],"D13":[200.51,113.95],"D14":[214.33,113.95],"D15":[228.15,113.95],"D16":[241.97,113.95],"D17":[255.79,113.95],"D18":[269.61,113.95],"D19":[283.44,113.95],"D20":[297.26,113.95],"D21":[311.08,113.95],"D22":[324.9,113.95],"D23":[338.72,113.95],"D24":[352.55,113.95],"D25":[366.37,113.95],"D26":[380.19,113.95],"D27":[394.01,113.95],"D28":[407.83,113.95],"D29":[421.65,113.95],"D30":[435.48,113.95],"D31":[449.3,113.95],"D32":[463.12,113.95],"D33":[476.94,113.95],"D34":[490.76,113.95],"D35":[504.59,113.95],"D36":[518.41,113.95],"D37":[532.23,113.95],"D38":[546.05,113.95],"D39":[559.87,113.95],"D40":[573.69,113.95],"D41":[587.52,113.95],"D42":[601.34,113.95],"D43":[615.16,113.95],"D44":[628.98,113.95],"D45":[642.8,113.95],"D46":[656.63,113.95],"D47":[670.45,113.95],"D48":[684.27,113.95],"D49":[698.09,113.95],"D50":[711.91,113.95],"D51":[725.73,113.95],"D52":[739.56,113.95],"D53":[753.38,113.95],"D54":[767.2,113.95],"D55":[781.02,113.95],"D56":[794.84,113.95],"D57":[808.66,113.95],"D58":[822.49,113.95],"D59":[836.31,113.95],"D60":[850.13,113.95],"D61":[863.95,113.95],"E1":[34.64,128.07],"E2":[48.47,128.07],"E3":[62.29,128.07],"E4":[76.11,128.07],"E5":[89.93,128.07],"E6":[103.75,128.07],"E7":[117.58,128.07],"E8":[131.4,128.07],"E9":[145.22,128.07],"E10":[159.04,128.07],"E11":[172.86,128.07],"E12":[186.68,128.07],"E13":[200.51,128.07],"E14":[214.33,128.07],"E15":[228.15,128.07],"E16":[241.97,128.07],"E17":[255.79,128.07],"E18":[269.61,128.07],"E19":[283.44,128.07],"E20":[297.26,128.07],"E21":[311.08,128.07],"E22":[324.9,128.07],"E23":[338.72,128.07],"E24":[352.55,128.07],"E25":[366.37,128.07],"E26":[380.19,128.07],"E27":[394.01,128.07],"E28":[407.83,128.07],"E29":[421.65,128.07],"E30":[435.48,128.07],"E31":[449.3,128.07],"E32":[463.12,128.07],"E33":[476.94,128.07],"E34":[490.76,128.07],"E35":[504.59,128.07],"E36":[518.41,128.07],"E37":[532.23,128.07],"E38":[546.05,128.07],"E39":[559.87,128.07],"E40":[573.69,128.07],"E41":[587.52,128.07],"E42":[601.34,128.07],"E43":[615.16,128.07],"E44":[628.98,128.07],"E45":[642.8,128.07],"E46":[656.63,128.07],"E47":[670.45,128.07],"E48":[684.27,128.07],"E49":[698.09,128.07],"E50":[711.91,128.07],"E51":[725.73,128.07],"E52":[739.56,128.07],"E53":[753.38,128.07],"E54":[767.2,128.07],"E55":[781.02,128.07],"E56":[794.84,128.07],"E57":[808.66,128.07],"E58":[822.49,128.07],"E59":[836.31,128.07],"E60":[850.13,128.07],"E61":[863.95,128.07],"F1":[34.64,169.36],"F2":[48.47,169.36],"F3":[62.29,169.36],"F4":[76.11,169.36],"F5":[89.93,169.36],"F6":[103.75,169.36],"F7":[117.58,169.36],"F8":[131.4,169.36],"F9":[145.22,169.36],"F10":[159.04,169.36],"F11":[172.86,169.36],"F12":[186.68,169.36],"F13":[200.51,169.36],"F14":[214.33,169.36],"F15":[228.15,169.36],"F16":[241.97,169.36],"F17":[255.79,169.36],"F18":[269.61,169.36],"F19":[283.44,169.36],"F20":[297.26,169.36],"F21":[311.08,169.36],"F22":[324.9,169.36],"F23":[338.72,169.36],"F24":[352.55,169.36],"F25":[366.37,169.36],"F26":[380.19,169.36],"F27":[394.01,169.36],"F28":[407.83,169.36],"F29":[421.65,169.36],"F30":[435.48,169.36],"F31":[449.3,169.36],"F32":[463.12,169.36],"F33":[476.94,169.36],"F34":[490.76,169.36],"F35":[504.59,169.36],"F36":[518.41,169.36],"F37":[532.23,169.36],"F38":[546.05,169.36],"F39":[559.87,169.36],"F40":[573.69,169.36],"F41":[587.52,169.36],"F42":[601.34,169.36],"F43":[615.16,169.36],"F44":[628.98,169.36],"F45":[642.8,169.36],"F46":[656.63,169.36],"F47":[670.45,169.36],"F48":[684.27,169.36],"F49":[698.09,169.36],"F50":[711.91,169.36],"F51":[725.73,169.36],"F52":[739.56,169.36],"F53":[753.38,169.36],"F54":[767.2,169.36],"F55":[781.02,169.36],"F56":[794.84,169.36],"F57":[808.66,169.36],"F58":[822.49,169.36],"F59":[836.31,169.36],"F60":[850.13,169.36],"F61":[863.95,169.36],"G1":[34.64,183.48],"G2":[48.47,183.48],"G3":[62.29,183.48],"G4":[76.11,183.48],"G5":[89.93,183.48],"G6":[103.75,183.48],"G7":[117.58,183.48],"G8":[131.4,183.48],"G9":[145.22,183.48],"G10":[159.04,183.48],"G11":[172.86,183.48],"G12":[186.68,183.48],"G13":[200.51,183.48],"G14":[214.33,183.48],"G15":[228.15,183.48],"G16":[241.97,183.48],"G17":[255.79,183.48],"G18":[269.61,183.48],"G19":[283.44,183.48],"G20":[297.26,183.48],"G21":[311.08,183.48],"G22":[324.9,183.48],"G23":[338.72,183.48],"G24":[352.55,183.48],"G25":[366.37,183.48],"G26":[380.19,183.48],"G27":[394.01,183.48],"G28":[407.83,183.48],"G29":[421.65,183.48],"G30":[435.48,183.48],"G31":[449.3,183.48],"G32":[463.12,183.48],"G33":[476.94,183.48],"G34":[490.76,183.48],"G35":[504.59,183.48],"G36":[518.41,183.48],"G37":[532.23,183.48],"G38":[546.05,183.48],"G39":[559.87,183.48],"G40":[573.69,183.48],"G41":[587.52,183.48],"G42":[601.34,183.48],"G43":[615.16,183.48],"G44":[628.98,183.48],"G45":[642.8,183.48],"G46":[656.63,183.48],"G47":[670.45,183.48],"G48":[684.27,183.48],"G49":[698.09,183.48],"G50":[711.91,183.48],"G51":[725.73,183.48],"G52":[739.56,183.48],"G53":[753.38,183.48],"G54":[767.2,183.48],"G55":[781.02,183.48],"G56":[794.84,183.48],"G57":[808.66,183.48],"G58":[822.49,183.48],"G59":[836.31,183.48],"G60":[850.13,183.48],"G61":[863.95,183.48],"H1":[34.64,197.07],"H2":[48.47,197.07],"H3":[62.29,197.07],"H4":[76.11,197.07],"H5":[89.93,197.07],"H6":[103.75,197.07],"H7":[117.58,197.07],"H8":[131.4,197.07],"H9":[145.22,197.07],"H10":[159.04,197.07],"H11":[172.86,197.07],"H12":[186.68,197.07],"H13":[200.51,197.07],"H14":[214.33,197.07],"H15":[228.15,197.07],"H16":[241.97,197.07],"H17":[255.79,197.07],"H18":[269.61,197.07],"H19":[283.44,197.07],"H20":[297.26,197.07],"H21":[311.08,197.07],"H22":[324.9,197.07],"H23":[338.72,197.07],"H24":[352.55,197.07],"H25":[366.37,197.07],"H26":[380.19,197.07],"H27":[394.01,197.07],"H28":[407.83,197.07],"H29":[421.65,197.07],"H30":[435.48,197.07],"H31":[449.3,197.07],"H32":[463.12,197.07],"H33":[476.94,197.07],"H34":[490.76,197.07],"H35":[504.59,197.07],"H36":[518.41,197.07],"H37":[532.23,197.07],"H38":[546.05,197.07],"H39":[559.87,197.07],"H40":[573.69,197.07],"H41":[587.52,197.07],"H42":[601.34,197.07],"H43":[615.16,197.07],"H44":[628.98,197.07],"H45":[642.8,197.07],"H46":[656.63,197.07],"H47":[670.45,197.07],"H48":[684.27,197.07],"H49":[698.09,197.07],"H50":[711.91,197.07],"H51":[725.73,197.07],"H52":[739.56,197.07],"H53":[753.38,197.07],"H54":[767.2,197.07],"H55":[781.02,197.07],"H56":[794.84,197.07],"H57":[808.66,197.07],"H58":[822.49,197.07],"H59":[836.31,197.07],"H60":[850.13,197.07],"H61":[863.95,197.07],"I1":[34.64,210.68],"I2":[48.47,210.68],"I3":[62.29,210.68],"I4":[76.11,210.68],"I5":[89.93,210.68],"I6":[103.75,210.68],"I7":[117.58,210.68],"I8":[131.4,210.68],"I9":[145.22,210.68],"I10":[159.04,210.68],"I11":[172.86,210.68],"I12":[186.68,210.68],"I13":[200.51,210.68],"I14":[214.33,210.68],"I15":[228.15,210.68],"I16":[241.97,210.68],"I17":[255.79,210.68],"I18":[269.61,210.68],"I19":[283.44,210.68],"I20":[297.26,210.68],"I21":[311.08,210.68],"I22":[324.9,210.68],"I23":[338.72,210.68],"I24":[352.55,210.68],"I25":[366.37,210.68],"I26":[380.19,210.68],"I27":[394.01,210.68],"I28":[407.83,210.68],"I29":[421.65,210.68],"I30":[435.48,210.68],"I31":[449.3,210.68],"I32":[463.12,210.68],"I33":[476.94,210.68],"I34":[490.76,210.68],"I35":[504.59,210.68],"I36":[518.41,210.68],"I37":[532.23,210.68],"I38":[546.05,210.68],"I39":[559.87,210.68],"I40":[573.69,210.68],"I41":[587.52,210.68],"I42":[601.34,210.68],"I43":[615.16,210.68],"I44":[628.98,210.68],"I45":[642.8,210.68],"I46":[656.63,210.68],"I47":[670.45,210.68],"I48":[684.27,210.68],"I49":[698.09,210.68],"I50":[711.91,210.68],"I51":[725.73,210.68],"I52":[739.56,210.68],"I53":[753.38,210.68],"I54":[767.2,210.68],"I55":[781.02,210.68],"I56":[794.84,210.68],"I57":[808.66,210.68],"I58":[822.49,210.68],"I59":[836.31,210.68],"I60":[850.13,210.68],"I61":[863.95,210.68],"J1":[34.64,224.77],"J2":[48.47,224.77],"J3":[62.29,224.77],"J4":[76.11,224.77],"J5":[89.93,224.77],"J6":[103.75,224.77],"J7":[117.58,224.77],"J8":[131.4,224.77],"J9":[145.22,224.77],"J10":[159.04,224.77],"J11":[172.86,224.77],"J12":[186.68,224.77],"J13":[200.51,224.77],"J14":[214.33,224.77],"J15":[228.15,224.77],"J16":[241.97,224.77],"J17":[255.79,224.77],"J18":[269.61,224.77],"J19":[283.44,224.77],"J20":[297.26,224.77],"J21":[311.08,224.77],"J22":[324.9,224.77],"J23":[338.72,224.77],"J24":[352.55,224.77],"J25":[366.37,224.77],"J26":[380.19,224.77],"J27":[394.01,224.77],"J28":[407.83,224.77],"J29":[421.65,224.77],"J30":[435.48,224.77],"J31":[449.3,224.77],"J32":[463.12,224.77],"J33":[476.94,224.77],"J34":[490.76,224.77],"J35":[504.59,224.77],"J36":[518.41,224.77],"J37":[532.23,224.77],"J38":[546.05,224.77],"J39":[559.87,224.77],"J40":[573.69,224.77],"J41":[587.52,224.77],"J42":[601.34,224.77],"J43":[615.16,224.77],"J44":[628.98,224.77],"J45":[642.8,224.77],"J46":[656.63,224.77],"J47":[670.45,224.77],"J48":[684.27,224.77],"J49":[698.09,224.77],"J50":[711.91,224.77],"J51":[725.73,224.77],"J52":[739.56,224.77],"J53":[753.38,224.77],"J54":[767.2,224.77],"J55":[781.02,224.77],"J56":[794.84,224.77],"J57":[808.66,224.77],"J58":[822.49,224.77],"J59":[836.31,224.77],"J60":[850.13,224.77],"J61":[863.95,224.77],"P3-1":[48.55,262.41],"P3-2":[62.12,262.41],"P3-3":[76.22,262.41],"P3-4":[89.79,262.41],"P3-5":[103.89,262.41],"P3-6":[131.55,262.41],"P3-7":[145.13,262.41],"P3-8":[159.22,262.41],"P3-9":[172.8,262.41],"P3-10":[186.89,262.41],"P3-11":[214.04,262.41],"P3-12":[228.13,262.41],"P3-13":[242.23,262.41],"P3-14":[255.8,262.41],"P3-15":[269.37,262.41],"P3-16":[297.56,262.41],"P3-17":[311.14,262.41],"P3-18":[324.71,262.41],"P3-19":[338.81,262.41],"P3-20":[352.38,262.41],"P3-21":[380.05,262.41],"P3-22":[394.14,262.41],"P3-23":[407.71,262.41],"P3-24":[421.81,262.41],"P3-25":[435.38,262.41],"P3-26":[463.05,262.41],"P3-27":[477.15,262.41],"P3-28":[490.72,262.41],"P3-29":[504.29,262.41],"P3-30":[518.39,262.41],"P3-31":[546.06,262.41],"P3-32":[559.63,262.41],"P3-33":[573.72,262.41],"P3-34":[587.82,262.41],"P3-35":[601.39,262.41],"P3-36":[629.06,262.41],"P3-37":[642.63,262.41],"P3-38":[656.73,262.41],"P3-39":[670.3,262.41],"P3-40":[684.4,262.41],"P3-41":[712.06,262.41],"P3-42":[725.64,262.41],"P3-43":[739.73,262.41],"P3-44":[753.31,262.41],"P3-45":[767.4,262.41],"P3-46":[794.55,262.41],"P3-47":[808.64,262.41],"P3-48":[822.74,262.41],"P3-49":[836.31,262.41],"P3-50":[849.88,262.41],"P4-1":[48.55,276.0],"P4-2":[62.12,276.0],"P4-3":[76.22,276.0],"P4-4":[89.79,276.0],"P4-5":[103.89,276.0],"P4-6":[131.55,276.0],"P4-7":[145.13,276.0],"P4-8":[159.22,276.0],"P4-9":[172.8,276.0],"P4-10":[186.89,276.0],"P4-11":[214.04,276.0],"P4-12":[228.13,276.0],"P4-13":[242.23,276.0],"P4-14":[255.8,276.0],"P4-15":[269.37,276.0],"P4-16":[297.56,276.0],"P4-17":[311.14,276.0],"P4-18":[324.71,276.0],"P4-19":[338.81,276.0],"P4-20":[352.38,276.0],"P4-21":[380.05,276.0],"P4-22":[394.14,276.0],"P4-23":[407.71,276.0],"P4-24":[421.81,276.0],"P4-25":[435.38,276.0],"P4-26":[463.05,276.0],"P4-27":[477.15,276.0],"P4-28":[490.72,276.0],"P4-29":[504.29,276.0],"P4-30":[518.39,276.0],"P4-31":[546.06,276.0],"P4-32":[559.63,276.0],"P4-33":[573.72,276.0],"P4-34":[587.82,276.0],"P4-35":[601.39,276.0],"P4-36":[629.06,276.0],"P4-37":[642.63,276.0],"P4-38":[656.73,276.0],"P4-39":[670.3,276.0],"P4-40":[684.4,276.0],"P4-41":[712.06,276.0],"P4-42":[725.64,276.0],"P4-43":[739.73,276.0],"P4-44":[753.31,276.0],"P4-45":[767.4,276.0],"P4-46":[794.55,276.0],"P4-47":[808.64,276.0],"P4-48":[822.74,276.0],"P4-49":[836.31,276.0],"P4-50":[849.88,276.0]};
+
+function breadboardHoleGroup(holeId) {
+  const id = String(holeId || "").toUpperCase();
+  const terminal = id.match(/^([A-J])(\d{1,2})$/);
+  if (terminal) {
+    const row = Number(terminal[2]);
+    return row >= 1 && row <= 63
+      ? `terminal:${row}:${"ABCDE".includes(terminal[1]) ? "left" : "right"}`
+      : null;
+  }
+  const rail = id.match(/^P([1-4])-(\d{1,2})$/);
+  if (rail) {
+    const position = Number(rail[2]);
+    return position >= 1 && position <= 50
+      ? `rail:P${rail[1]}:${position <= 25 ? "upper" : "lower"}`
+      : null;
+  }
+  return null;
+}
+
+function breadboardHolePosition(holeId) {
+  const id = String(holeId || "").toUpperCase();
+  const pt = BB_EXACT_HOLES[id];
+  return pt ? { x: pt[0], y: pt[1] } : null;
+}
+
+const ALL_BREADBOARD_HOLES = Object.entries(BB_EXACT_HOLES).map(([holeId, [x, y]]) => ({
+  holeId,
+  group: breadboardHoleGroup(holeId),
+  x,
+  y,
+}));
+
+function endpointLabel(endpoint) {
+  if (endpoint?.kind === "breadboard_hole") {
+    return `${endpoint.breadboard_id}.${String(endpoint.hole_id || "").toUpperCase()}`;
+  }
+  return `${endpoint?.component_id || "?"}.${endpoint?.port_id || "?"}`;
+}
+
+function endpointRef(endpoint, componentMap) {
+  if (endpoint?.kind === "breadboard_hole") {
+    const group = breadboardHoleGroup(endpoint.hole_id);
+    return group ? `breadboard:${endpoint.breadboard_id}:${group}` : null;
+  }
+  if (endpoint?.kind === "port") {
+    const component = componentMap.get(endpoint.component_id);
+    return component?.ports?.some((port) => port.id === endpoint.port_id)
+      ? `port:${endpoint.component_id}:${endpoint.port_id}`
+      : null;
+  }
+  return null;
+}
+
+function makeEmptyExperiment() {
+  return {
+    schema_version: "1.0",
+    id: `experiment-${Date.now()}`,
+    name: "Untitled Circuit",
+    description: "",
+    components: [],
+    connections: [],
+    environment: { parameters: {} },
+    analyses: [{ type: "dc_operating_point", settings: {} }],
+    probes: [],
+    metadata: {},
+  };
+}
+
+function formatValue(value) {
+  if (!Number.isFinite(Number(value))) return String(value);
+  return Number(value).toPrecision(5);
+}
+
+function voltageToHeatmapColor(v) {
+  if (v === null || v === undefined || !Number.isFinite(Number(v))) return null;
+  const val = Number(v);
+  if (val >= 4.2) return "#ef4444";
+  if (val >= 2.0) return "#22c55e";
+  if (val > 0.35) return "#38bdf8";
+  if (val < -0.35) return "#f59e0b";
+  return "#475569";
+}
+
+function deriveConnectionNodes(experiment) {
+  const parent = new Map();
+  const add = (value) => { if (!parent.has(value)) parent.set(value, value); };
+  const find = (value) => {
+    add(value);
+    if (parent.get(value) !== value) parent.set(value, find(parent.get(value)));
+    return parent.get(value);
+  };
+  const union = (a, b) => {
+    if (a && b && find(a) !== find(b)) parent.set(find(b), find(a));
+  };
+  const componentMap = new Map(experiment.components.map((item) => [item.id, item]));
+  const grounds = [];
+  for (const component of experiment.components) {
+    for (const port of component.ports || []) {
+      const ref = `port:${component.id}:${port.id}`;
+      add(ref);
+      if (port.properties?.reference || component.model_id === "reference.electrical_ground") grounds.push(ref);
+    }
+  }
+  for (const connection of experiment.connections) {
+    const refs = (connection.endpoints || [])
+      .map((endpoint) => endpointRef(endpoint, componentMap))
+      .filter(Boolean);
+    refs.forEach(add);
+    for (const ref of refs.slice(1)) union(refs[0], ref);
+  }
+  for (const ref of grounds.slice(1)) union(grounds[0], ref);
+  const roots = [...new Set([...parent.keys()].map(find))].sort();
+  const names = new Map();
+  let next = 1;
+  for (const root of roots) {
+    names.set(root, grounds.length && find(root) === find(grounds[0]) ? "0" : `n${next++}`);
+  }
+  return experiment.connections.map((connection) => {
+    const first = connection.endpoints?.[0];
+    const ref = first ? endpointRef(first, componentMap) : null;
+    return ref ? names.get(find(ref)) : null;
+  });
+}
+
+function componentSize(component) {
+  if (component.model_id === BREADBOARD_ID) return { ...BB_SIZE };
+  const visualSpec = getVisualSpec(component.model_id);
+  if (visualSpec) return visualSpec.size;
+const count = component.ports?.length || 2;
+  if (count <= 2) return { width: 150, height: 100 };
+  return { width: 190, height: Math.max(120, 65 + count * 22) };
+}
+
+function componentHitbox(component) {
+  const size = componentSize(component);
+  const { width, height } = size;
+  const mid = component.model_id || "";
+  if (mid === BREADBOARD_ID) {
+    return { x: 0, y: 0, width, height };
+  }
+  if (mid === "reference.electrical_ground") {
+    return { x: Math.max(0, width / 2 - 24), y: 0, width: 48, height: 55 };
+  }
+  if (getVisualSpec(mid) && typeof getVisualHitbox === "function") {
+    return getVisualHitbox(mid, size);
+  }
+  return {
+    x: 24,
+    y: 16,
+    width: Math.max(28, width - 48),
+    height: Math.max(24, height - 32),
+  };
+}
+
+function terminalPositions(component, model = null) {
+  const visualPositions = getVisualTerminalPositions(component, model);
+  if (visualPositions) return visualPositions;
+  const ports = getMergedComponentPorts(component, model);
+  const { width, height } = componentSize(component);
+  const modelId = component.model_id || (typeof model === "string" ? model : model?.id) || "";
+  if (modelId === "semiconductor.bjt_npn" || modelId === "semiconductor.bjt_pnp") {
+    return ports.map((port) => {
+      if (port.id === "base") return { x: 0, y: height / 2 };
+      if (port.id === "collector") return { x: width, y: 25 };
+      return { x: width, y: height - 25 };
+    });
+  }
+  if (modelId.includes("mosfet")) {
+    return ports.map((port) => {
+      if (port.id === "gate") return { x: 0, y: height / 2 };
+      if (port.id === "drain") return { x: width / 2, y: 0 };
+      return { x: width / 2, y: height };
+    });
+  }
+  if (modelId === "semiconductor.opamp_ideal") {
+    return ports.map((port) => {
+      if (port.id === "output") return { x: width, y: height / 2 };
+      if (port.id === "positive_supply") return { x: width / 2, y: 0 };
+      if (port.id === "negative_supply") return { x: width / 2, y: height };
+      if (port.id === "non_inverting") return { x: 0, y: height / 2 - 20 };
+      return { x: 0, y: height / 2 + 20 };
+    });
+  }
+  if (modelId === "reference.electrical_ground") return [{ x: width / 2, y: 0 }];
+  if (ports.length === 1) return [{ x: width / 2, y: height - 10 }];
+  if (ports.length === 2) return [{ x: 0, y: height / 2 }, { x: width, y: height / 2 }];
+  const leftCount = Math.ceil(ports.length / 2);
+  return ports.map((_, index) => {
+    if (index < leftCount) {
+      return { x: 0, y: ((index + 1) * height) / (leftCount + 1) };
+    }
+    const rightIndex = index - leftCount;
+    const rightCount = ports.length - leftCount;
+    return { x: width, y: ((rightIndex + 1) * height) / (rightCount + 1) };
+  });
+}
+
+function absolutePort(component, portId) {
+  const ports = getMergedComponentPorts(component);
+  const index = ports.findIndex((p) => p.id === portId);
+  if (index < 0) return null;
+  const point = terminalPositions(component)[index];
+  if (!point) return null;
+  return {
+    x: (component.position?.x ?? 100) + point.x,
+    y: (component.position?.y ?? 100) + point.y,
+  };
+}
+
+function buildTinkercadPolyline(points, waypoints = [], isJumper = false) {
+  if (!points || points.length < 2) return [];
+  if (points.length > 2) return points;
+  const [a, b] = points;
+  if (Array.isArray(waypoints) && waypoints.length > 0) {
+    return [a, ...waypoints, b];
+  }
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  if (Math.hypot(dx, dy) < 8) return [a, b];
+
+  if (Math.abs(dx) < 3) {
+    if (isJumper && Math.abs(dy) > 35 && Math.abs(dy) < 95) {
+      const bow = 14;
+      return [a, { x: a.x + bow, y: a.y + dy * 0.25 }, { x: b.x + bow, y: a.y + dy * 0.75 }, b];
+    }
+    return [a, b];
+  }
+  if (Math.abs(dy) < 3) {
+    if (isJumper && Math.abs(dx) > 25) {
+      const lift = Math.min(26, Math.max(12, Math.abs(dx) * 0.14));
+      return [a, { x: a.x + lift * 0.7, y: a.y - lift }, { x: b.x - lift * 0.7, y: b.y - lift }, b];
+    }
+    return [a, b];
+  }
+
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  const diag = Math.min(absX, absY, 22);
+  const sx = Math.sign(dx);
+  const sy = Math.sign(dy);
+  if (absX >= absY) {
+    const midX = (a.x + b.x) / 2;
+    return [
+      a,
+      { x: midX - (sx * diag) / 2, y: a.y },
+      { x: midX + (sx * diag) / 2, y: b.y },
+      b,
+    ];
+  }
+  const midY = (a.y + b.y) / 2;
+  return [
+    a,
+    { x: a.x, y: midY - (sy * diag) / 2 },
+    { x: b.x, y: midY + (sy * diag) / 2 },
+    b,
+  ];
+}
+
+function roundedPolylinePath(poly, radius = 7) {
+  if (!poly || poly.length < 2) return "";
+  if (poly.length === 2) {
+    return `M ${poly[0].x.toFixed(1)} ${poly[0].y.toFixed(1)} L ${poly[1].x.toFixed(1)} ${poly[1].y.toFixed(1)}`;
+  }
+  let d = `M ${poly[0].x.toFixed(1)} ${poly[0].y.toFixed(1)}`;
+  for (let i = 1; i < poly.length - 1; i++) {
+    const prev = poly[i - 1];
+    const curr = poly[i];
+    const next = poly[i + 1];
+    const d1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    const d2 = Math.hypot(next.x - curr.x, next.y - curr.y);
+    const r = Math.min(radius, d1 * 0.42, d2 * 0.42);
+    if (r < 1) {
+      d += ` L ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
+      continue;
+    }
+    const p1x = curr.x - ((curr.x - prev.x) / d1) * r;
+    const p1y = curr.y - ((curr.y - prev.y) / d1) * r;
+    const p2x = curr.x + ((next.x - curr.x) / d2) * r;
+    const p2y = curr.y + ((next.y - curr.y) / d2) * r;
+    d += ` L ${p1x.toFixed(1)} ${p1y.toFixed(1)} Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${p2x.toFixed(1)} ${p2y.toFixed(1)}`;
+  }
+  const last = poly[poly.length - 1];
+  d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+  return d;
+}
+
+function wirePath(points, isJumper = false, waypoints = []) {
+  if (!points || points.length < 2) return "";
+  if (points.length > 2) {
+    const origin = points[0];
+    return points
+      .slice(1)
+      .map((pt) => roundedPolylinePath(buildTinkercadPolyline([origin, pt], [], isJumper)))
+      .join(" ");
+  }
+  return roundedPolylinePath(buildTinkercadPolyline(points, waypoints, isJumper));
+}
+
+function BreadboardDrawing({
+  component,
+  active,
+  pendingEndpoint,
+  onHole,
+  occupiedHoles,
+  snapMatches,
+  stripHeatColors,
+}) {
+  const [hoveredHole, setHoveredHole] = useState(null);
+  const activeGroup = hoveredHole
+    ? breadboardHoleGroup(hoveredHole)
+    : pendingEndpoint?.kind === "breadboard_hole" && pendingEndpoint.breadboard_id === component.id
+    ? breadboardHoleGroup(pendingEndpoint.hole_id)
+    : null;
+
+  const snapMap = useMemo(() => {
+    const map = new Map();
+    for (const m of snapMatches || []) {
+      if (m.breadboardId === component.id) map.set(m.holeId, m);
+    }
+    return map;
+  }, [snapMatches, component.id]);
+
+  return (
+    <g className={`breadboard ${active ? "breadboard-active" : ""}`}>
+      <g pointerEvents="none">
+        <TinkercadComponentSprite component={component} active={active} />
+      </g>
+
+      {ALL_BREADBOARD_HOLES.map(({ holeId, group, x, y }) => {
+        const pending =
+          pendingEndpoint?.kind === "breadboard_hole" &&
+          pendingEndpoint.breadboard_id === component.id &&
+          pendingEndpoint.hole_id === holeId;
+        const inActiveStrip = activeGroup && group === activeGroup;
+        const isOccupied = occupiedHoles?.has(holeId);
+        const snapInfo = snapMap.get(holeId);
+        const heatColor = stripHeatColors?.get(group) || null;
+
+        return (
+          <g
+            key={holeId}
+            className="breadboard-hole"
+            onPointerEnter={() => setHoveredHole(holeId)}
+            onPointerLeave={() => setHoveredHole((prev) => (prev === holeId ? null : prev))}
+            onPointerDown={(event) => {
+              if (event.button !== 0) return;
+              event.stopPropagation();
+              onHole(component.id, holeId);
+            }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <circle cx={x} cy={y} r="5.4" fill="transparent" pointerEvents="all" />
+            {(inActiveStrip || heatColor) && (
+              <circle
+                cx={x}
+                cy={y}
+                r={inActiveStrip ? 4.4 : 3.5}
+                fill={inActiveStrip ? "rgba(56, 189, 248, 0.28)" : "transparent"}
+                stroke={inActiveStrip ? "#38bdf8" : heatColor}
+                strokeWidth={inActiveStrip ? "1.3" : "1.1"}
+                pointerEvents="none"
+              />
+            )}
+            {isOccupied && !snapInfo && (
+              <circle
+                cx={x}
+                cy={y}
+                r="3.2"
+                fill="rgba(226, 232, 240, 0.25)"
+                stroke="#cbd5e1"
+                strokeWidth="1.2"
+                pointerEvents="none"
+              />
+            )}
+            {snapInfo && (
+              <circle
+                cx={x}
+                cy={y}
+                r="5.0"
+                fill={snapInfo.conflict ? "rgba(245, 158, 11, 0.35)" : "rgba(34, 197, 94, 0.35)"}
+                stroke={snapInfo.conflict ? "#f59e0b" : "#22c55e"}
+                strokeWidth="1.6"
+                pointerEvents="none"
+              />
+            )}
+            {pending && (
+              <circle
+                cx={x}
+                cy={y}
+                r="4.3"
+                fill="#fbbf24"
+                stroke="#09101a"
+                strokeWidth="1.2"
+                pointerEvents="none"
+              />
+            )}
+            <title>{`${component.id}.${holeId} · ${group}`}</title>
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+function SymbolDrawing({ component, model, active, simState, mcuTelemetry, isSimulating, onInteractiveAction }) {
+  const { width, height } = componentSize(component);
+  const cx = width / 2;
+  const cy = height / 2;
+  const stroke = active ? "#8fc1ff" : "#c4d3e5";
+  const common = { fill: "none", stroke, strokeWidth: "2.3", strokeLinecap: "round", strokeLinejoin: "round" };
+  const id = component.model_id;
+
+  if (getVisualSpec(id)) {
+    return (
+      <TinkercadComponentSprite
+        component={component}
+        active={active}
+        simState={simState}
+        mcuTelemetry={mcuTelemetry}
+        isSimulating={isSimulating}
+        onInteractiveAction={onInteractiveAction}
+      />
+    );
+  }
+
+
+  let symbol;
+  if (id === "reference.electrical_ground") {
+    symbol = (
+      <g {...common}>
+        <path d={`M ${cx} 0 V 36 M ${cx - 24} 36 H ${cx + 24} M ${cx - 16} 45 H ${cx + 16} M ${cx - 8} 54 H ${cx + 8}`} />
+      </g>
+    );
+  } else if (id.startsWith("mechanical.spring")) {
+    symbol = (
+      <path {...common} d={`M 0 ${cy} H 25 l 12 -15 18 30 18 -30 18 30 18 -30 18 15 H ${width}`} />
+    );
+  } else if (id.startsWith("mechanical.damper")) {
+    symbol = (
+      <g {...common}>
+        <path d={`M 0 ${cy} H 48 M 48 ${cy - 24} V ${cy + 24} M 48 ${cy - 24} H 95 M 95 ${cy - 24} V ${cy + 24} M 95 ${cy} H ${width}`} />
+      </g>
+    );
+  } else if (id.includes("mosfet")) {
+    symbol = (
+      <g {...common}>
+        <path d={`M ${cx - 12} ${cy - 28} V ${cy + 28} M ${cx + 12} ${cy - 28} V ${cy + 28} M ${cx + 12} ${cy - 20} L ${cx + 35} ${cy - 20} V 0 M ${cx + 12} ${cy + 20} L ${cx + 35} ${cy + 20} V ${height} M 0 ${cy} H ${cx - 12}`} />
+      </g>
+    );
+  } else if (id === "semiconductor.opamp_ideal") {
+    symbol = (
+      <g {...common}>
+        <path d={`M 25 20 L ${width - 25} ${cy} L 25 ${height - 20} Z`} />
+        <path d={`M 0 ${cy - 20} H 25 M 0 ${cy + 20} H 25 M ${width - 25} ${cy} H ${width}`} />
+        <text x="38" y={cy - 13} fill={stroke} stroke="none" fontSize="14">+</text>
+        <text x="38" y={cy + 27} fill={stroke} stroke="none" fontSize="14">−</text>
+      </g>
+    );
+  } else {
+    symbol = (
+      <g>
+        <rect x="35" y="18" width={width - 70} height={height - 36} rx="7" fill="#1a2b40" stroke={stroke} strokeWidth="2" />
+        <text x={cx} y={cy + 5} textAnchor="middle" fill={stroke} fontSize="13" fontWeight="700">
+          {(model?.name || component.name || "COMPONENT").slice(0, 13)}
+        </text>
+      </g>
+    );
+  }
+  return <g>{symbol}</g>;
+}
+
+function WaveformChart({ series }) {
+  const [hoverIdx, setHoverIdx] = useState(null);
+  if (!series || !series.x || series.x.length < 2) return null;
+  const W = 520, H = 165, PAD = 28;
+  const xs = series.x;
+  const ys = series.y;
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const rawMinY = Math.min(...ys), rawMaxY = Math.max(...ys);
+  const padY = rawMaxY === rawMinY ? 1 : (rawMaxY - rawMinY) * 0.12;
+  const minY = rawMinY - padY, maxY = rawMaxY + padY;
+
+  const coords = xs.map((x, i) => {
+    const px = PAD + ((x - minX) / (maxX - minX || 1)) * (W - PAD * 2);
+    const py = H - PAD - ((ys[i] - minY) / (maxY - minY || 1)) * (H - PAD * 2);
+    return { px, py, x, y: ys[i] };
+  });
+  const points = coords.map((c) => `${c.px.toFixed(1)},${c.py.toFixed(1)}`).join(" ");
+  const activePt = hoverIdx !== null && coords[hoverIdx] ? coords[hoverIdx] : null;
+
+  return (
+    <div className="scope-card">
+      <div className="scope-card-head">
+        <strong>{series.name} ({series.unit})</strong>
+        {activePt ? (
+          <span className="scope-readout">
+            t = {(activePt.x * 1000).toFixed(2)} ms · <b>{activePt.y.toFixed(3)} {series.unit}</b>
+          </span>
+        ) : (
+          <span>{rawMinY.toFixed(2)}V to {rawMaxY.toFixed(2)}V · {xs.length} pts</span>
+        )}
+      </div>
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="scope-svg"
+        onPointerMove={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX = ((e.clientX - rect.left) / rect.width) * W;
+          const ratio = Math.max(0, Math.min(1, (relX - PAD) / (W - PAD * 2)));
+          setHoverIdx(Math.round(ratio * (coords.length - 1)));
+        }}
+        onPointerLeave={() => setHoverIdx(null)}
+      >
+        <line x1={PAD} y1={PAD} x2={PAD} y2={H - PAD} stroke="#28394f" strokeWidth="1" />
+        <line x1={PAD} y1={H - PAD} x2={W - PAD} y2={H - PAD} stroke="#28394f" strokeWidth="1" />
+        <line x1={PAD} y1={H / 2} x2={W - PAD} y2={H / 2} stroke="#1b293b" strokeDasharray="4 4" strokeWidth="1" />
+        <polyline fill="none" stroke="#38bdf8" strokeWidth="2.2" points={points} />
+        {activePt && (
+          <g>
+            <line x1={activePt.px} y1={PAD} x2={activePt.px} y2={H - PAD} stroke="#fbbf24" strokeDasharray="3 3" strokeWidth="1" />
+            <circle cx={activePt.px} cy={activePt.py} r="4" fill="#fbbf24" stroke="#09101a" strokeWidth="1.5" />
+          </g>
+        )}
+        <text x={PAD} y={H - 8} fill="#7f95ad" fontSize="10">{(minX * 1000).toFixed(2)} ms</text>
+        <text x={W - PAD} y={H - 8} textAnchor="end" fill="#7f95ad" fontSize="10">{(maxX * 1000).toFixed(2)} ms</text>
+      </svg>
+    </div>
+  );
+}
+
+const MCU_DEMO_SKETCHES = {
+  "Arduino Blink + Serial": `void setup() {
+  Serial.begin(9600);
+  pinMode(13, OUTPUT);
+}
+
+void loop() {
+  digitalWrite(13, HIGH);
+  Serial.println("LED ON at " + String(millis()) + " ms");
+  delay(2);
+  digitalWrite(13, LOW);
+  Serial.println("LED OFF at " + String(millis()) + " ms");
+  delay(2);
+}`,
+  "Arduino PWM Fade (for-loop)": `void setup() {
+  Serial.begin(9600);
+  pinMode(9, OUTPUT);
+}
+
+void loop() {
+  for (int duty = 64; duty <= 255; duty += 64) {
+    analogWrite(9, duty);
+    Serial.println("PWM duty = " + String(duty));
+    delay(2);
+  }
+}`,
+  "Button INPUT_PULLUP -> LED": `void setup() {
+  Serial.begin(9600);
+  pinMode(2, INPUT_PULLUP);
+  pinMode(13, OUTPUT);
+}
+
+void loop() {
+  int btn = digitalRead(2);
+  if (btn == LOW) {
+    digitalWrite(13, HIGH);
+    Serial.println("Button PRESSED -> D13 HIGH");
+  } else {
+    digitalWrite(13, LOW);
+    Serial.println("Button RELEASED -> D13 LOW");
+  }
+  delay(5);
+}`,
+  "ADC Potentiometer Reader (A0)": `void setup() {
+  Serial.begin(9600);
+  pinMode(13, OUTPUT);
+}
+
+void loop() {
+  int sensor = analogRead(A0);
+  Serial.println("ADC A0 = " + String(sensor));
+  if (sensor > 512) {
+    digitalWrite(13, HIGH);
+  } else {
+    digitalWrite(13, LOW);
+  }
+  delay(5);
+}`,
+  "Servo Sweep (0° -> 90° -> 180°)": `#include <Servo.h>
+
+Servo myServo;
+
+void setup() {
+  Serial.begin(9600);
+  myServo.attach(9);
+  myServo.write(135);
+  Serial.println("Servo target = " + String(myServo.read()) + " deg");
+}
+
+void loop() {
+  delay(20);
+}`,
+  "I2C OLED + MPU6050 Sensor (Wire.h)": `#include <Wire.h>
+
+void setup() {
+  Serial.begin(9600);
+  Wire.begin();
+  Wire.beginTransmission(0x68);
+  Wire.write(0x75);
+  Wire.endTransmission();
+  Wire.requestFrom(0x68, 1);
+  int id = Wire.read();
+  Wire.beginTransmission(0x3C);
+  Wire.write("MPU6050 ID: 0x" + String(id, 16));
+  Wire.endTransmission();
+  Serial.println("I2C MPU6050 WHO_AM_I = 0x" + String(id, 16));
+}
+
+void loop() {
+  delay(10);
+}`,
+  "GPIO 40mA Overcurrent Safety Demo": `void setup() {
+  Serial.begin(9600);
+  pinMode(13, OUTPUT);
+}
+
+void loop() {
+  digitalWrite(13, HIGH);
+  Serial.println("D13 driven HIGH without current-limiting resistor!");
+  delay(5);
+}`,
+  "MicroPython Blink + Print": `from machine import Pin
+import time
+
+led = Pin(25, Pin.OUT)
+count = 0
+while True:
+    led.on()
+    count += 1
+    print("Blink #", count, "at", time.ticks_ms(), "ms")
+    time.sleep_ms(2)
+    led.off()
+    time.sleep_ms(2)`,
+};
+
+export default function App() {
+  const [health, setHealth] = useState(null);
+  const [models, setModels] = useState([]);
+  const [experiment, setExperiment] = useState(makeEmptyExperiment);
+  const [result, setResult] = useState(null);
+  const [inspection, setInspection] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [selectedComponent, setSelectedComponent] = useState(null);
+  const [selectedConnection, setSelectedConnection] = useState(null);
+  const [pendingPort, setPendingPort] = useState(null);
+  const [pendingWaypoints, setPendingWaypoints] = useState([]);
+  const [wireBendDrag, setWireBendDrag] = useState(null);
+  const [hoveredPin, setHoveredPin] = useState(null);
+  const [hoveredComponentId, setHoveredComponentId] = useState(null);
+  const [pointerPos, setPointerPos] = useState(null);
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("all");
+  const [collapsedGroups, setCollapsedGroups] = useState({
+    switches_sensors: true,
+    actuators: true,
+    robotics: true,
+    mechanical: true,
+    digital_io: true,
+    boards: true,
+  });
+  const [drag, setDrag] = useState(null);
+  const [zoom, setZoom] = useState(1);
+  const [analysisType, setAnalysisType] = useState("dc_operating_point");
+  const [stopTime, setStopTime] = useState("0.01");
+  const [timeStep, setTimeStep] = useState("0.0005");
+  const [leftDockOpen, setLeftDockOpen] = useState(true);
+  const [rightDockOpen, setRightDockOpen] = useState(true);
+  const [workspaceMode, setWorkspaceMode] = useState("schematic"); // 'schematic' | 'testbench'
+  const [bottomTab, setBottomTab] = useState("closed"); // 'closed' | 'scope' | 'wires'
+  const [heatmapEnabled, setHeatmapEnabled] = useState(true);
+  const [activeWireColor, setActiveWireColor] = useState("#60a5fa");
+  const searchInputRef = useRef(null);
+
+  useEffect(() => {
+    Promise.all([api("/api/health"), api("/api/models")])
+      .then(([h, m]) => {
+        setHealth(h);
+        setModels(m.models || []);
+      })
+      .catch((e) => setError(e.message));
+  }, []);
+
+  useEffect(() => {
+    function handleKeyboard(event) {
+      const target = event.target;
+      const editing = target instanceof HTMLElement &&
+        (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+
+      if (event.key === "Escape") {
+        setPendingPort(null); setPendingWaypoints([]);
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        event.preventDefault();
+        runSimulation();
+        return;
+      }
+      if (!editing && event.key === "/") {
+        event.preventDefault();
+        setLeftDockOpen(true);
+        searchInputRef.current?.focus();
+        return;
+      }
+      if ((event.key === "Delete" || event.key === "Backspace") && !editing) {
+        if (selectedConnection !== null) {
+          event.preventDefault();
+          deleteConnection(selectedConnection);
+        } else if (selectedComponent) {
+          event.preventDefault();
+          deleteComponent(selectedComponent);
+        }
+      }
+    }
+    window.addEventListener("keydown", handleKeyboard);
+    return () => window.removeEventListener("keydown", handleKeyboard);
+  }, [selectedConnection, selectedComponent, experiment, analysisType, stopTime, timeStep]);
+
+  const modelMap = useMemo(() => new Map(models.map((model) => [model.id, model])), [models]);
+
+  const categories = useMemo(() => {
+    const presentIds = new Set(models.map((m) => getLibraryGroup(m).id));
+    const ordered = LIBRARY_GROUPS.filter((g) => presentIds.has(g.id));
+    if (presentIds.has("other")) {
+      ordered.push({ id: "other", label: "Other Elements", short: "Other", raw: [] });
+    }
+    return ordered;
+  }, [models]);
+
+  const filteredModels = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return models.filter((model) => {
+      const grp = getLibraryGroup(model);
+      if (category !== "all" && grp.id !== category) return false;
+      if (!q) return true;
+      return (
+        (model.name || "").toLowerCase().includes(q) ||
+        (model.id || "").toLowerCase().includes(q) ||
+        grp.label.toLowerCase().includes(q)
+      );
+    });
+  }, [models, search, category]);
+
+  const groupedModels = useMemo(() => {
+    const buckets = new Map();
+    for (const grp of categories) buckets.set(grp.id, { ...grp, items: [] });
+    for (const model of filteredModels) {
+      const grp = getLibraryGroup(model);
+      if (!buckets.has(grp.id)) buckets.set(grp.id, { ...grp, items: [] });
+      buckets.get(grp.id).items.push(model);
+    }
+    return Array.from(buckets.values()).filter((g) => g.items.length > 0);
+  }, [categories, filteredModels]);
+
+  const nodeIds = useMemo(() => deriveConnectionNodes(experiment), [experiment]);
+
+  function updateExperiment(updater) {
+    setExperiment((current) => (typeof updater === "function" ? updater(current) : updater));
+    setResult(null);
+    setInspection(null);
+  }
+
+  function buildCompFromModel(model, customId, position, paramOverrides = {}) {
+    const ports = (model.ports || []).map((port) => ({
+      id: port.id,
+      name: port.name,
+      domain: port.domain,
+      interface: port.interface,
+      direction: port.direction,
+      properties: port.properties || {},
+    }));
+    const parameters = { ...(DEFAULTS[model.id] || {}) };
+    for (const parameter of model.parameters || []) {
+      if (!(parameter.id in parameters) && parameter.default !== null) {
+        parameters[parameter.id] = parameter.default;
+      }
+    }
+    Object.assign(parameters, paramOverrides);
+    return {
+      id: customId,
+      model_id: model.id,
+      model_version: model.version,
+      name: model.name,
+      parameters,
+      ports,
+      initial_state: model.id === "switch.push_button_no" ? { pressed: false } : {},
+      position,
+    };
+  }
+
+  function addComponent(model, position = null) {
+    const id = `${PREFIX[model.id] || (model.id === BREADBOARD_ID ? "BB" : "X")}${Date.now().toString().slice(-5)}${experiment.components.length}`;
+    const pos = position || (model.id === BREADBOARD_ID
+      ? { x: 180, y: 140 }
+      : {
+          x: 200 + (experiment.components.length % 4) * 230,
+          y: 150 + Math.floor(experiment.components.length / 4) * 165,
+        });
+    const component = buildCompFromModel(model, id, pos);
+    updateExperiment((current) => ({
+      ...current,
+      components: [...current.components, component],
+    }));
+    setSelectedComponent(id);
+    setSelectedConnection(null);
+    setRightDockOpen(true);
+  }
+
+  function loadQuickTemplate(templateKey) {
+    if (templateKey === "dc-resistor") {
+      loadExample();
+      return;
+    }
+    const getM = (id) => modelMap.get(id);
+    const comps = [];
+    const conns = [];
+    const wire = (c1, p1, c2, p2, color = "#60a5fa") => {
+      conns.push({
+        id: `W${conns.length + 1}_${Date.now().toString().slice(-4)}`,
+        endpoints: [
+          { kind: "port", component_id: c1, port_id: p1 },
+          { kind: "port", component_id: c2, port_id: p2 },
+        ],
+        domain: "electrical",
+        properties: { color },
+      });
+    };
+
+    if (templateKey === "555-astable" && getM("ic.ne555") && getM("source.voltage_ideal") && getM("reference.electrical_ground") && getM("passive.resistor") && getM("passive.capacitor")) {
+      comps.push(buildCompFromModel(getM("source.voltage_ideal"), "V1", { x: 150, y: 170 }, { voltage: 5 }));
+      comps.push(buildCompFromModel(getM("reference.electrical_ground"), "GND1", { x: 150, y: 390 }));
+      comps.push(buildCompFromModel(getM("passive.resistor"), "R1", { x: 370, y: 120 }, { resistance: 1000 }));
+      comps.push(buildCompFromModel(getM("passive.resistor"), "R2", { x: 370, y: 245 }, { resistance: 4700 }));
+      comps.push(buildCompFromModel(getM("passive.capacitor"), "C1", { x: 370, y: 380 }, { capacitance: 1e-7 }));
+      comps.push(buildCompFromModel(getM("ic.ne555"), "U1", { x: 640, y: 220 }));
+      wire("V1", "positive", "U1", "vcc", "#ef4444");
+      wire("V1", "positive", "U1", "reset", "#ef4444");
+      wire("V1", "positive", "R1", "p1", "#ef4444");
+      wire("R1", "p2", "U1", "disch", "#f59e0b");
+      wire("U1", "disch", "R2", "p1", "#f59e0b");
+      wire("R2", "p2", "U1", "thresh", "#22c55e");
+      wire("U1", "thresh", "U1", "trig", "#22c55e");
+      wire("U1", "trig", "C1", "p1", "#22c55e");
+      wire("C1", "p2", "GND1", "ground", "#64748b");
+      wire("U1", "gnd", "GND1", "ground", "#64748b");
+      wire("V1", "negative", "GND1", "ground", "#64748b");
+      setAnalysisType("transient");
+      setStopTime("0.005");
+      setTimeStep("0.00005");
+      updateExperiment({ ...makeEmptyExperiment(), name: "NE555 Astable Oscillator", components: comps, connections: conns });
+      setSelectedComponent("U1");
+      return;
+    }
+
+    if (templateKey === "lm7805-reg" && getM("ic.lm7805") && getM("source.voltage_ideal") && getM("reference.electrical_ground") && getM("passive.resistor")) {
+      comps.push(buildCompFromModel(getM("source.voltage_ideal"), "VIN", { x: 200, y: 210 }, { voltage: 9 }));
+      comps.push(buildCompFromModel(getM("ic.lm7805"), "REG1", { x: 500, y: 190 }));
+      comps.push(buildCompFromModel(getM("passive.resistor"), "RLOAD", { x: 760, y: 210 }, { resistance: 1000 }));
+      comps.push(buildCompFromModel(getM("reference.electrical_ground"), "GND1", { x: 500, y: 420 }));
+      wire("VIN", "positive", "REG1", "vin", "#ef4444");
+      wire("REG1", "vout", "RLOAD", "p1", "#22c55e");
+      wire("VIN", "negative", "GND1", "ground", "#64748b");
+      wire("REG1", "gnd", "GND1", "ground", "#64748b");
+      wire("RLOAD", "p2", "GND1", "ground", "#64748b");
+      setAnalysisType("dc_operating_point");
+      updateExperiment({ ...makeEmptyExperiment(), name: "LM7805 5V Linear Regulator", components: comps, connections: conns });
+      setSelectedComponent("REG1");
+      return;
+    }
+
+    if (templateKey === "74hc08-and" && getM("ic.74hc08") && getM("source.voltage_ideal") && getM("reference.electrical_ground")) {
+      comps.push(buildCompFromModel(getM("source.voltage_ideal"), "VCC", { x: 180, y: 180 }, { voltage: 5 }));
+      comps.push(buildCompFromModel(getM("reference.electrical_ground"), "GND1", { x: 180, y: 390 }));
+      comps.push(buildCompFromModel(getM("ic.74hc08"), "U1", { x: 520, y: 230 }));
+      wire("VCC", "positive", "U1", "vcc", "#ef4444");
+      wire("VCC", "positive", "U1", "a1", "#22c55e");
+      wire("VCC", "positive", "U1", "b1", "#22c55e");
+      wire("VCC", "positive", "U1", "a2", "#22c55e");
+      wire("GND1", "ground", "U1", "b2", "#64748b");
+      wire("GND1", "ground", "U1", "gnd", "#64748b");
+      wire("VCC", "negative", "GND1", "ground", "#64748b");
+      setAnalysisType("dc_operating_point");
+      updateExperiment({ ...makeEmptyExperiment(), name: "74HC08 Quad AND Gate Testbench", components: comps, connections: conns });
+      setSelectedComponent("U1");
+      return;
+    }
+
+    if (
+      templateKey === "breadboard-led" &&
+      getM(BREADBOARD_ID) &&
+      getM("source.voltage_ideal") &&
+      getM("reference.electrical_ground") &&
+      getM("passive.resistor") &&
+      getM("switch.push_button_no") &&
+      getM("semiconductor.led")
+    ) {
+      const bbPos = { x: 260, y: 230 };
+      const bb = buildCompFromModel(getM(BREADBOARD_ID), "BB1", bbPos);
+      const vcc = buildCompFromModel(getM("source.voltage_ideal"), "V1", { x: 75, y: 175 }, { voltage: 5 });
+      const gnd = buildCompFromModel(getM("reference.electrical_ground"), "GND1", { x: 75, y: 405 });
+      const btn = buildCompFromModel(getM("switch.push_button_no"), "SW1", { x: 350, y: 295 });
+      const r1 = buildCompFromModel(getM("passive.resistor"), "R1", { x: 470, y: 275 }, { resistance: 220 });
+      const led = buildCompFromModel(getM("semiconductor.led"), "LED1", { x: 615, y: 260 });
+
+      comps.push(bb, vcc, gnd, btn, r1, led);
+
+      const bbWire = (ep1, ep2, color, autoInserted = false) => {
+        conns.push({
+          id: `W${conns.length + 1}_${Date.now().toString().slice(-4)}`,
+          endpoints: [ep1, ep2],
+          domain: "electrical",
+          properties: autoInserted ? { color, auto_inserted: true } : { color },
+        });
+      };
+
+      // Power rails P1 (+5V) and P2 (GND)
+      bbWire({ kind: "port", component_id: "V1", port_id: "positive" }, { kind: "breadboard_hole", breadboard_id: "BB1", hole_id: "P1-1" }, "#ef4444");
+      bbWire({ kind: "port", component_id: "V1", port_id: "negative" }, { kind: "breadboard_hole", breadboard_id: "BB1", hole_id: "P2-1" }, "#64748b");
+      bbWire({ kind: "port", component_id: "GND1", port_id: "ground" }, { kind: "breadboard_hole", breadboard_id: "BB1", hole_id: "P2-2" }, "#64748b");
+
+      // Jumper wires on board: +5V rail to F12, and E26 to GND rail
+      bbWire({ kind: "breadboard_hole", breadboard_id: "BB1", hole_id: "P1-10" }, { kind: "breadboard_hole", breadboard_id: "BB1", hole_id: "J12" }, "#ef4444");
+      bbWire({ kind: "breadboard_hole", breadboard_id: "BB1", hole_id: "A26" }, { kind: "breadboard_hole", breadboard_id: "BB1", hole_id: "P2-21" }, "#64748b");
+
+      // Auto-inserted components snapped to terminal strips
+      const snapItems = [
+        [btn, { x: 350, y: 295 }],
+        [r1, { x: 470, y: 275 }],
+        [led, { x: 615, y: 260 }],
+      ];
+      for (const [item, seedPos] of snapItems) {
+        const snap = computeBreadboardSnap(item, seedPos, comps, modelMap);
+        if (snap) {
+          item.position = snap.snappedPos;
+          for (const m of snap.matches) {
+            bbWire(
+              { kind: "port", component_id: item.id, port_id: m.portId },
+              { kind: "breadboard_hole", breadboard_id: "BB1", hole_id: m.holeId },
+              "#94a3b8",
+              true
+            );
+          }
+        }
+      }
+
+      setAnalysisType("dc_operating_point");
+      updateExperiment({ ...makeEmptyExperiment(), name: "Breadboard LED + Push Button", components: comps, connections: conns });
+      setSelectedComponent("SW1");
+      return;
+    }
+
+    if (templateKey === "arduino-blink" && getM("mcu.arduino_uno") && getM("semiconductor.led") && getM("passive.resistor") && getM("reference.electrical_ground")) {
+      comps.push(buildCompFromModel(getM("mcu.arduino_uno"), "MCU1", { x: 220, y: 160 }));
+      comps.push(buildCompFromModel(getM("passive.resistor"), "R1", { x: 640, y: 210 }, { resistance: 220 }));
+      comps.push(buildCompFromModel(getM("semiconductor.led"), "LED1", { x: 860, y: 195 }));
+      comps.push(buildCompFromModel(getM("reference.electrical_ground"), "GND1", { x: 860, y: 410 }));
+      wire("MCU1", "d13", "R1", "p1", "#22c55e");
+      wire("R1", "p2", "LED1", "anode", "#f59e0b");
+      wire("LED1", "cathode", "GND1", "ground", "#64748b");
+      wire("MCU1", "gnd", "GND1", "ground", "#64748b");
+      setAnalysisType("transient");
+      setStopTime("0.01");
+      setTimeStep("0.0005");
+      updateExperiment({ ...makeEmptyExperiment(), name: "Arduino Uno Blink + Serial", components: comps, connections: conns });
+      setSelectedComponent("MCU1");
+      return;
+    }
+
+    loadExample();
+  }
+
+  function canvasPoint(event) {
+    const svg = event.currentTarget.closest("svg") || event.currentTarget;
+    if (svg.createSVGPoint && svg.getScreenCTM()) {
+      const point = svg.createSVGPoint();
+      point.x = event.clientX;
+      point.y = event.clientY;
+      const local = point.matrixTransform(svg.getScreenCTM().inverse());
+      return {
+        x: SVG_W / 2 + (local.x - SVG_W / 2) / zoom,
+        y: SVG_H / 2 + (local.y - SVG_H / 2) / zoom,
+      };
+    }
+    const bounds = svg.getBoundingClientRect();
+    return {
+      x: ((event.clientX - bounds.left) / bounds.width) * SVG_W,
+      y: ((event.clientY - bounds.top) / bounds.height) * SVG_H,
+    };
+  }
+
+  function handleDrop(event) {
+    event.preventDefault();
+    const modelId = event.dataTransfer.getData("application/mgixlab-model");
+    const model = modelMap.get(modelId);
+    if (!model) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    addComponent(model, {
+      x: Math.max(35, ((event.clientX - bounds.left) / bounds.width) * SVG_W - 75),
+      y: Math.max(35, ((event.clientY - bounds.top) / bounds.height) * SVG_H - 45),
+    });
+  }
+
+  function selectEndpoint(endpoint) {
+    if (!pendingPort) {
+      setPendingPort(endpoint);
+      setSelectedComponent(endpoint.kind === "port" ? endpoint.component_id : endpoint.breadboard_id);
+      setSelectedConnection(null);
+      setError("");
+      return;
+    }
+    const same = endpoint.kind === pendingPort.kind &&
+      (endpoint.kind === "port"
+        ? endpoint.component_id === pendingPort.component_id && endpoint.port_id === pendingPort.port_id
+        : endpoint.breadboard_id === pendingPort.breadboard_id && endpoint.hole_id === pendingPort.hole_id);
+    if (same) {
+      setPendingPort(null); setPendingWaypoints([]);
+      return;
+    }
+    updateExperiment((current) => ({
+      ...current,
+      connections: [...current.connections, {
+        id: `W${Date.now()}`,
+        endpoints: [pendingPort, endpoint],
+        domain: "electrical",
+        properties: { color: activeWireColor, ...(pendingWaypoints.length > 0 ? { waypoints: [...pendingWaypoints] } : {}) },
+      }],
+    }));
+    setPendingPort(null); setPendingWaypoints([]);
+  }
+
+  function selectPort(componentId, portId) {
+    selectEndpoint({ kind: "port", component_id: componentId, port_id: portId });
+  }
+
+  function selectHole(breadboardId, holeId) {
+    selectEndpoint({ kind: "breadboard_hole", breadboard_id: breadboardId, hole_id: holeId });
+  }
+
+  function updateParameter(componentId, parameterId, value, dataType = "number") {
+    const parsed = dataType === "string" ? value : (value === "" ? "" : Number(value));
+    updateExperiment((current) => ({
+      ...current,
+      components: current.components.map((component) =>
+        component.id === componentId
+          ? { ...component, parameters: { ...component.parameters, [parameterId]: parsed } }
+          : component
+      ),
+    }));
+  }
+
+  function updateWireColor(index, color) {
+    setExperiment((current) => ({
+      ...current,
+      connections: current.connections.map((conn, i) =>
+        i === index ? { ...conn, properties: { ...(conn.properties || {}), color } } : conn
+      ),
+    }));
+  }
+
+  function togglePushButton(componentId) {
+    updateExperiment((current) => ({
+      ...current,
+      components: current.components.map((component) =>
+        component.id === componentId
+          ? {
+              ...component,
+              initial_state: {
+                ...(component.initial_state || {}),
+                pressed: !Boolean(component.initial_state?.pressed),
+              },
+            }
+          : component
+      ),
+    }));
+  }
+
+  function deleteComponent(componentId) {
+    updateExperiment((current) => ({
+      ...current,
+      components: current.components.filter((c) => c.id !== componentId),
+      connections: current.connections.filter(
+        (connection) =>
+          !(connection.endpoints || []).some(
+            (endpoint) =>
+              endpoint.component_id === componentId ||
+              endpoint.breadboard_id === componentId
+          )
+      ),
+    }));
+    setSelectedComponent(null);
+    setPendingPort(null); setPendingWaypoints([]);
+  }
+
+  function deleteConnection(index) {
+    updateExperiment((current) => ({
+      ...current,
+      connections: current.connections.filter((_, i) => i !== index),
+    }));
+    setSelectedConnection(null);
+  }
+
+  async function loadExample() {
+    setBusy(true);
+    setError("");
+    try {
+      const data = await api("/api/examples/dc-resistor");
+      updateExperiment(data);
+      setSelectedComponent(null);
+      setSelectedConnection(null);
+      setPendingPort(null); setPendingWaypoints([]);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function prepareExperimentForBackend(exp) {
+    const compById = new Map((exp.components || []).map((c) => [c.id, c]));
+    return {
+      ...exp,
+      connections: (exp.connections || []).map((conn) => ({
+        ...conn,
+        endpoints: (conn.endpoints || []).map((ep) => {
+          if (ep.kind !== "port" || !ep.component_id || !ep.port_id) return ep;
+          const comp = compById.get(ep.component_id);
+          const model = comp ? modelMap.get(comp.model_id) : null;
+          const resolved = resolveBackendPortId(comp?.model_id, ep.port_id, model?.ports || comp?.ports || []);
+          return resolved !== ep.port_id ? { ...ep, port_id: resolved } : ep;
+        }),
+      })),
+    };
+  }
+
+  async function runSimulation() {
+    setBusy(true);
+    setError("");
+    setResult(null);
+    try {
+      const report = await api("/api/experiments/inspect", {
+        method: "POST",
+        body: JSON.stringify(prepareExperimentForBackend(experiment)),
+      });
+      setInspection(report);
+
+      const data = await api("/api/simulate", {
+        method: "POST",
+        body: JSON.stringify({
+          experiment: prepareExperimentForBackend(experiment),
+          analysis_type: analysisType,
+          analysis_settings: analysisType === "transient" ? {
+            stop_time: Number(stopTime) || 0.01,
+            time_step: Number(timeStep) || 0.0005,
+            initial_conditions: false,
+          } : {},
+        }),
+      });
+      setResult(data);
+      if ((data?.result?.series || []).length > 0) {
+        setBottomTab("scope");
+      }
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleInteractiveComponentTap(comp) {
+    const mid = (comp?.model_id || "").toLowerCase();
+    if (mid.includes("push")) {
+      togglePushButton(comp.id);
+    } else if (mid.includes("slide") || mid.includes("switch")) {
+      const rawPos = comp?.parameters?.position;
+      const curClosed =
+        comp?.parameters?.closed !== undefined
+          ? Boolean(comp.parameters.closed)
+          : comp?.initial_state?.closed !== undefined
+          ? Boolean(comp.initial_state.closed)
+          : typeof rawPos === "string"
+          ? ["1", "b", "on", "true", "closed"].includes(rawPos.toLowerCase())
+          : Number(rawPos ?? 0) > 0.5;
+      const nextClosed = !curClosed;
+      updateExperiment((current) => ({
+        ...current,
+        components: current.components.map((c) =>
+          c.id === comp.id
+            ? {
+                ...c,
+                parameters: {
+                  ...(c.parameters || {}),
+                  closed: nextClosed,
+                  position: nextClosed ? 1 : 0,
+                  state: nextClosed ? "on" : "off",
+                },
+                initial_state: {
+                  ...(c.initial_state || {}),
+                  closed: nextClosed,
+                  position: nextClosed ? 1 : 0,
+                },
+              }
+            : c
+        ),
+      }));
+    } else if (mid.includes("potentiometer")) {
+      const cur = Number(comp?.parameters?.wiper ?? comp?.parameters?.position ?? 0.5);
+      const next = cur >= 0.95 ? 0.0 : Math.round((cur + 0.25) * 100) / 100;
+      updateExperiment((current) => ({
+        ...current,
+        components: current.components.map((c) =>
+          c.id === comp.id
+            ? { ...c, parameters: { ...(c.parameters || {}), wiper: next, position: next } }
+            : c
+        ),
+      }));
+    }
+  }
+
+  function hitTestComponentAt(point) {
+    const candidates = [];
+    for (let i = 0; i < experiment.components.length; i++) {
+      const comp = experiment.components[i];
+      if (comp.model_id === BREADBOARD_ID) continue;
+      const sz = componentSize(comp);
+      const hb = componentHitbox(comp);
+      const x0 = (comp.position?.x ?? 100) + hb.x;
+      const y0 = (comp.position?.y ?? 100) + hb.y;
+      const localX = point.x - (comp.position?.x ?? 100);
+      const localY = point.y - (comp.position?.y ?? 100);
+      if (
+        localX >= -6 &&
+        localX <= sz.width + 6 &&
+        localY >= -6 &&
+        localY <= sz.height + 6 &&
+        isPointInComponentSilhouette(comp, localX, localY, modelMap.get(comp.model_id))
+      ) {
+        const cx = x0 + hb.width / 2;
+        const cy = y0 + hb.height / 2;
+        const normDx = (point.x - cx) / Math.max(12, hb.width / 2);
+        const normDy = (point.y - cy) / Math.max(12, hb.height / 2);
+        const normDist = Math.hypot(normDx, normDy);
+        const area = hb.width * hb.height;
+        candidates.push({ comp, normDist, area, index: i });
+      }
+    }
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        if (Math.abs(a.normDist - b.normDist) > 0.15) return a.normDist - b.normDist;
+        if (Math.abs(a.area - b.area) > 400) return a.area - b.area;
+        return b.index - a.index;
+      });
+      return candidates[0].comp;
+    }
+    for (let i = experiment.components.length - 1; i >= 0; i--) {
+      const comp = experiment.components[i];
+      if (comp.model_id !== BREADBOARD_ID) continue;
+      const hb = componentHitbox(comp);
+      const x0 = (comp.position?.x ?? 100) + hb.x;
+      const y0 = (comp.position?.y ?? 100) + hb.y;
+      if (point.x >= x0 && point.x <= x0 + hb.width && point.y >= y0 && point.y <= y0 + hb.height) {
+        return comp;
+      }
+    }
+    return null;
+  }
+
+  function handleCanvasPointerDown(event) {
+    if (event.button !== 0) return;
+    const point = canvasPoint(event);
+    if (pendingPort) {
+      const hitComp = hitTestComponentAt(point);
+      if (!hitComp || hitComp.model_id === BREADBOARD_ID) {
+        setPendingWaypoints((prev) => [...prev, { x: Math.round(point.x), y: Math.round(point.y) }]);
+        return;
+      }
+    }
+    const targetComp = hitTestComponentAt(point);
+    if (!targetComp) {
+      setSelectedComponent(null);
+      setSelectedConnection(null);
+      return;
+    }
+    if (
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("calibratePins") === "1"
+    ) {
+      const sz = componentSize(targetComp);
+      const spec = getVisualSpec(targetComp.model_id);
+      const lx = point.x - (targetComp.position?.x ?? 100);
+      const ly = point.y - (targetComp.position?.y ?? 100);
+      const nx = Math.round((lx / sz.width) * 1024);
+      const ny = Math.round((ly / sz.height) * 1024);
+      console.info(`[PinCalibrator] ${targetComp.model_id} (${spec?.file || "svg"}): [${nx}, ${ny}]`);
+    }
+    setSelectedComponent(targetComp.id);
+    setSelectedConnection(null);
+    setRightDockOpen(true);
+    if (targetComp.model_id !== BREADBOARD_ID) {
+      setExperiment((current) => {
+        const idx = current.components.findIndex((c) => c.id === targetComp.id);
+        if (idx < 0 || idx === current.components.length - 1) return current;
+        const next = [...current.components];
+        const [picked] = next.splice(idx, 1);
+        next.push(picked);
+        return { ...current, components: next };
+      });
+    }
+    setDrag({
+      id: targetComp.id,
+      pointerX: point.x,
+      pointerY: point.y,
+      localX: point.x - (targetComp.position?.x ?? 100),
+      localY: point.y - (targetComp.position?.y ?? 100),
+      startX: targetComp.position?.x ?? 100,
+      startY: targetComp.position?.y ?? 100,
+      moved: false,
+    });
+  }
+
+  function handleCanvasPointerMove(event) {
+    const pt = canvasPoint(event);
+    setPointerPos(pt);
+    if (wireBendDrag) {
+      setExperiment((current) => ({
+        ...current,
+        connections: current.connections.map((conn, ci) => {
+          if (ci !== wireBendDrag.connIdx) return conn;
+          const nextWps = [...(conn.properties?.waypoints || [])];
+          nextWps[wireBendDrag.wpIdx] = { x: Math.round(pt.x), y: Math.round(pt.y) };
+          return { ...conn, properties: { ...(conn.properties || {}), waypoints: nextWps } };
+        }),
+      }));
+      return;
+    }
+    if (!drag) {
+      const hovered = hitTestComponentAt(pt);
+      setHoveredComponentId(hovered && hovered.model_id !== BREADBOARD_ID ? hovered.id : null);
+      return;
+    }
+    const dx = pt.x - drag.pointerX;
+    const dy = pt.y - drag.pointerY;
+    const hasMoved = drag.moved || Math.hypot(dx, dy) > 6;
+
+    setDrag((prev) => (prev ? { ...prev, moved: hasMoved } : null));
+    setExperiment((current) => ({
+      ...current,
+      components: current.components.map((component) => {
+        if (component.id !== drag.id) return component;
+        const size = componentSize(component);
+        return {
+          ...component,
+          position: {
+            x: Math.max(20, Math.min(SVG_W - size.width - 20, drag.startX + dx)),
+            y: Math.max(20, Math.min(SVG_H - size.height - 20, drag.startY + dy)),
+          },
+        };
+      }),
+    }));
+  }
+
+  function finishMove() {
+    if (wireBendDrag) {
+      setWireBendDrag(null);
+      return;
+    }
+    if (drag) {
+      const wasTap = !drag.moved;
+      const tappedComp = wasTap ? experiment.components.find((c) => c.id === drag.id) : null;
+      const tapLocalX = drag.localX ?? 0;
+      const tapLocalY = drag.localY ?? 0;
+      setDrag(null);
+      if (tappedComp && isPointInInteractiveActuator(tappedComp, tapLocalX, tapLocalY)) {
+        handleInteractiveComponentTap(tappedComp);
+      } else if (!wasTap) {
+        setResult(null);
+        setInspection(null);
+      }
+    }
+  }
+
+  const [playbackIdx, setPlaybackIdx] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
+  const simTimes = result?.result?.metadata?.simulation_times || [];
+  const maxFrameIdx = Math.max(0, simTimes.length - 1);
+
+  useEffect(() => {
+    if (simTimes.length > 1) { setPlaybackIdx(0); setIsPlaying(true); }
+    else { setPlaybackIdx(0); setIsPlaying(false); }
+  }, [result]);
+
+  useEffect(() => {
+    if (!isPlaying || simTimes.length <= 1) return undefined;
+    const stepMs = Math.max(30, Math.round(90 / playbackSpeed));
+    const timer = setInterval(() => setPlaybackIdx((p) => (p >= maxFrameIdx ? 0 : p + 1)), stepMs);
+    return () => clearInterval(timer);
+  }, [isPlaying, simTimes.length, maxFrameIdx, playbackSpeed]);
+
+  function getLiveSimState(compId) {
+    const base = result?.result?.metadata?.component_states?.[compId];
+    if (!base) return null;
+    const tl = base.timeline;
+    if (!Array.isArray(tl) || tl.length === 0) return base;
+    const frame = tl[Math.min(playbackIdx, tl.length - 1)];
+    if (frame && typeof frame === 'object') return { ...base, ...frame };
+    if (typeof frame === 'number') {
+      if (base.kind === 'led') return { ...base, brightness: frame, on: frame > 0.15 };
+      if (base.kind === 'dc_motor') return { ...base, rpm: frame, direction: frame > 5 ? 'CW' : frame < -5 ? 'CCW' : 'STOPPED' };
+      if (base.kind === 'servo') return { ...base, angle: frame };
+      if (base.kind === 'buzzer') return { ...base, active: frame > 0.5 };
+    }
+    return base;
+  }
+
+  const selected = experiment.components.find((component) => component.id === selectedComponent);
+  const selectedModel = selected ? modelMap.get(selected.model_id) : null;
+  const selectedSimState = selected ? getLiveSimState(selected.id) : null;
+  const selectedMcuTelemetry = selected ? result?.result?.metadata?.mcu_telemetry?.[selected.id] : null;
+  const selectedVisualSpec = selected ? getVisualSpec(selected.model_id) : null;
+  const isSelectedIc = Boolean(selected?.model_id?.startsWith("ic.") && selectedVisualSpec);
+
+  const selectedIcPinTelemetry = useMemo(() => {
+    if (!isSelectedIc) return {};
+    return getIcPinTelemetry(selectedVisualSpec, selectedSimState);
+  }, [isSelectedIc, selectedVisualSpec, selectedSimState]);
+
+  const measurements = result?.result?.measurements || [];
+  const nodeVoltageMap = useMemo(() => {
+    const map = new Map();
+    for (const m of measurements) {
+      if (m.name?.startsWith("node_voltage:")) {
+        map.set(m.name.slice("node_voltage:".length), Number(m.value));
+      }
+    }
+    return map;
+  }, [measurements]);
+
+  // Live Pin Multimeter HUD lookup
+  const hoveredPinProbe = useMemo(() => {
+    if (!hoveredPin) return null;
+    const comp = experiment.components.find((c) => c.id === hoveredPin.componentId);
+    if (!comp) return null;
+    const port = getMergedComponentPorts(comp, modelMap.get(comp.model_id)).find((p) => p.id === hoveredPin.portId);
+    const simState = result?.result?.metadata?.component_states?.[comp.id];
+    const mcuTel = result?.result?.metadata?.mcu_telemetry?.[comp.id];
+    const spec = getVisualSpec(comp.model_id);
+
+    let voltage = null;
+    let logicLabel = null;
+
+    if (comp.model_id?.startsWith("ic.") && spec) {
+      const pinMap = getIcPinTelemetry(spec, simState);
+      const info = pinMap[hoveredPin.portId];
+      if (info) {
+        voltage = info.voltage;
+        logicLabel = info.role !== "idle" ? info.role.toUpperCase() : null;
+      }
+    } else if (mcuTel?.pin_states) {
+      const pInfo = mcuTel.pin_states[hoveredPin.portId.toLowerCase()];
+      if (pInfo) {
+        voltage = pInfo.voltage ?? (pInfo.logic === "HIGH" ? 5.0 : 0.0);
+        logicLabel = pInfo.logic || pInfo.mode;
+      }
+    }
+
+    // Fallback to connected node voltage
+    if (voltage === null && nodeVoltageMap.size > 0) {
+      const connIdx = experiment.connections.findIndex((c) =>
+        (c.endpoints || []).some((ep) => ep.component_id === comp.id && ep.port_id === hoveredPin.portId)
+      );
+      if (connIdx >= 0 && nodeIds[connIdx] && nodeVoltageMap.has(nodeIds[connIdx])) {
+        voltage = nodeVoltageMap.get(nodeIds[connIdx]);
+        logicLabel = voltage >= 2.0 ? "HIGH" : voltage <= 0.35 ? "LOW" : "ANALOG";
+      }
+    }
+
+    return {
+      compId: comp.id,
+      compName: comp.name || comp.model_id,
+      portId: hoveredPin.portId,
+      portName: port?.name || hoveredPin.portId,
+      voltage,
+      logicLabel,
+    };
+  }, [hoveredPin, experiment, modelMap, result, nodeVoltageMap, nodeIds]);
+
+  const selectedMeasurements = selected
+    ? measurements.filter((measurement) => measurement.location?.component_id === selected.id)
+    : [];
+  const selectedNodeId = selectedConnection === null ? null : nodeIds[selectedConnection];
+  const selectedNodeMeasurement = selectedNodeId
+    ? measurements.find((measurement) => measurement.name === `node_voltage:${selectedNodeId}`)
+    : null;
+  const seriesList = result?.result?.series || [];
+  const selectedNodeSeries = selectedNodeId
+    ? seriesList.find((s) => s.name === `node_voltage:${selectedNodeId}`)
+    : seriesList[0] || null;
+
+  function componentMeasurement(name) {
+    return selectedMeasurements.find((m) => m.name.startsWith(name));
+  }
+
+  const pendingCoords = useMemo(() => {
+    if (!pendingPort) return null;
+    const comp = experiment.components.find((c) => c.id === (pendingPort.component_id || pendingPort.breadboard_id));
+    if (!comp) return null;
+    if (pendingPort.kind === "breadboard_hole" && comp.model_id === BREADBOARD_ID) {
+      const local = breadboardHolePosition(pendingPort.hole_id);
+      return local ? { x: (comp.position?.x ?? 100) + local.x, y: (comp.position?.y ?? 100) + local.y } : null;
+    }
+    return absolutePort(comp, pendingPort.port_id);
+  }, [pendingPort, experiment.components]);
+
+  return (
+    <div className="studio-app">
+      {/* === Top Command Bar === */}
+      <header className="studio-topbar">
+        <div className="studio-brand-group">
+          <div className="studio-logo">M</div>
+          <div className="studio-title-wrap">
+            <span className="studio-kicker">MGIXLAB STUDIO</span>
+            <input
+              className="studio-exp-input"
+              value={experiment.name}
+              onChange={(e) => updateExperiment((cur) => ({ ...cur, name: e.target.value }))}
+              title="Click to rename circuit"
+            />
+          </div>
+        </div>
+
+        <div className="studio-toolbar-center">
+          <div className="mode-switch-tabs" role="tablist" aria-label="Workspace Mode">
+            <button
+              type="button"
+              className={`mode-tab-btn ${workspaceMode === "schematic" ? "active" : ""}`}
+              onClick={() => setWorkspaceMode("schematic")}
+            >
+              📐 Schematic
+            </button>
+            <button
+              type="button"
+              className={`mode-tab-btn ${workspaceMode === "testbench" ? "active" : ""}`}
+              onClick={() => setWorkspaceMode("testbench")}
+            >
+              🧪 Virtual Testbench
+            </button>
+          </div>
+
+          <div className="studio-divider" />
+
+          <select
+            className="studio-select"
+            value=""
+            onChange={(e) => {
+              if (e.target.value) loadQuickTemplate(e.target.value);
+            }}
+            title="Load a pre-wired example circuit"
+          >
+            <option value="" disabled>⚡ Starter Circuits…</option>
+            <option value="breadboard-led">Breadboard LED + Push Button</option>
+            <option value="555-astable">NE555 Astable Oscillator</option>
+            <option value="74hc08-and">74HC08 Quad AND Gate Logic</option>
+            <option value="lm7805-reg">LM7805 5V Linear Regulator</option>
+            <option value="arduino-blink">Arduino Uno Blink + Serial</option>
+            <option value="dc-resistor">DC Resistor Divider (API)</option>
+          </select>
+
+          <button
+            type="button"
+            className="studio-btn ghost"
+            onClick={() => {
+              updateExperiment(makeEmptyExperiment());
+              setSelectedComponent(null);
+              setSelectedConnection(null);
+              setPendingPort(null); setPendingWaypoints([]);
+            }}
+          >
+            New
+          </button>
+
+          <div className="studio-divider" />
+
+          <button
+            type="button"
+            className={`studio-btn toggle ${heatmapEnabled ? "active" : ""}`}
+            onClick={() => setHeatmapEnabled((v) => !v)}
+            title="Color wires dynamically by live voltage & logic state after simulation"
+          >
+            🌡 Wire Heatmap
+          </button>
+
+          <div className="wire-swatches" title="Default wire color">
+            {WIRE_PALETTE.map((sw) => (
+              <button
+                key={sw.id}
+                type="button"
+                className={`swatch-dot ${activeWireColor === sw.color ? "selected" : ""}`}
+                style={{ backgroundColor: sw.color }}
+                title={sw.label}
+                onClick={() => setActiveWireColor(sw.color)}
+              />
+            ))}
+          </div>
+        </div>
+      {workspaceMode === "testbench" && <VirtualTestbench experiment={experiment} updateExperiment={updateExperiment} modelMap={modelMap} api={api} onBackToSchematic={() => setWorkspaceMode("schematic")} />}
+
+
+        <div className="studio-toolbar-right" style={{ display: workspaceMode === "testbench" ? "none" : undefined }}>
+          <select
+            className="studio-select"
+            value={analysisType}
+            onChange={(e) => { setAnalysisType(e.target.value); setResult(null); }}
+          >
+            <option value="dc_operating_point">DC Operating Point</option>
+            <option value="transient">Transient (Waveform)</option>
+          </select>
+
+          {analysisType === "transient" && (
+            <div className="transient-inputs">
+              <label title="Simulation duration in seconds">
+                <span>Stop</span>
+                <input type="number" step="any" value={stopTime} onChange={(e) => setStopTime(e.target.value)} />
+                <em>s</em>
+              </label>
+              <label title="Time step in seconds">
+                <span>Step</span>
+                <input type="number" step="any" value={timeStep} onChange={(e) => setTimeStep(e.target.value)} />
+                <em>s</em>
+              </label>
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="studio-btn run-cta"
+            disabled={busy}
+            onClick={runSimulation}
+            title="Run simulation (Ctrl + Enter)"
+          >
+            {busy ? "Simulating…" : "▶ Run"}
+          </button>
+
+          <div className={`engine-pill ${health ? "online" : "offline"}`}>
+            <i />
+            <span>{health ? `${health.engine}` : "Offline"}</span>
+          </div>
+        </div>
+      </header>
+
+      {error && (
+        <div className="studio-error-banner">
+          <span>⚠ {error}</span>
+          <button type="button" onClick={() => setError("")}>Dismiss</button>
+        </div>
+      )}
+
+      {/* === 3-Pane Studio Body === */}
+      <div className="studio-body">
+        {/* Left Dock: Component Library */}
+        <aside className={`studio-dock left ${leftDockOpen ? "open" : "collapsed"}`}>
+          <div className="dock-header">
+            {leftDockOpen && (
+              <div>
+                <span className="dock-kicker">COMPONENTS</span>
+                <h3>Part Library ({filteredModels.length})</h3>
+              </div>
+            )}
+            <button
+              type="button"
+              className="dock-collapse-btn"
+              onClick={() => setLeftDockOpen((v) => !v)}
+              title={leftDockOpen ? "Collapse library" : "Expand library"}
+            >
+              {leftDockOpen ? "◂" : "▸"}
+            </button>
+          </div>
+
+          {leftDockOpen && (
+            <>
+              <div className="library-search-box">
+                <input
+                  ref={searchInputRef}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search 555, 74HC, Arduino… (/)"
+                />
+                {search && (
+                  <button type="button" className="clear-search" onClick={() => setSearch("")}>×</button>
+                )}
+              </div>
+
+              <div className="category-pills">
+                <button
+                  type="button"
+                  className={`cat-pill ${category === "all" ? "active" : ""}`}
+                  onClick={() => setCategory("all")}
+                >
+                  All
+                </button>
+                {categories.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className={`cat-pill ${category === cat.id ? "active" : ""}`}
+                    onClick={() => setCategory(cat.id)}
+                  >
+                    {cat.short}
+                  </button>
+                ))}
+              </div>
+
+              <div className="library-scroll">
+                {groupedModels.length === 0 && (
+                  <div className="empty-library">No matching parts found.</div>
+                )}
+                {groupedModels.map((group) => {
+                  const forceOpen = Boolean(search.trim()) || category !== "all";
+                  const isOpen = forceOpen || !collapsedGroups[group.id];
+                  return (
+                    <div className="lib-group" key={group.id}>
+                      <button
+                        type="button"
+                        className="lib-group-btn"
+                        onClick={() =>
+                          setCollapsedGroups((prev) => ({ ...prev, [group.id]: !prev[group.id] }))
+                        }
+                      >
+                        <span>{isOpen ? "▾" : "▸"} {group.label}</span>
+                        <b>{group.items.length}</b>
+                      </button>
+
+                      {isOpen && (
+                        <div className="lib-group-items">
+                          {group.items.map((model) => {
+                            const supported =
+                              model.capabilities?.spice_element ||
+                              model.capabilities?.reference ||
+                              model.capabilities?.mcu_model ||
+                              model.capabilities?.multiphysics_mechanical ||
+                              model.capabilities?.physical_fixture;
+                            return (
+                              <div
+                                key={model.id}
+                                className="part-card"
+                                draggable
+                                onDragStart={(e) =>
+                                  e.dataTransfer.setData("application/mgixlab-model", model.id)
+                                }
+                                onClick={() => addComponent(model)}
+                                title={model.description || "Click or drag onto canvas"}
+                              >
+                                <div className="part-avatar">
+                                  {model.id.startsWith("ic.") ? "IC" : (model.name?.[0]?.toUpperCase() || "M")}
+                                </div>
+                                <div className="part-meta">
+                                  <strong>{model.name}</strong>
+                                  <small>{model.ports?.length ? `${model.ports.length} pins` : "Fixture"}</small>
+                                </div>
+                                <span className={`part-badge ${model.capabilities?.mcu_model ? "mcu" : supported ? "sim" : "lib"}`}>
+                                  {model.capabilities?.mcu_model ? "MCU" : supported ? "SIM" : "LIB"}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </aside>
+
+        {/* Center Viewport: Schematic Canvas + Bottom Drawer */}
+        <main className="studio-center">
+          <div
+            className="canvas-stage"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={handleDrop}
+          >
+            {/* Floating Pin Multimeter / Wiring HUD */}
+            <div className="canvas-hud-top">
+              {pendingPort ? (
+                <div className="hud-pill wiring">
+                  <span className="pulse-dot" />
+                  <span>
+                    Routing from <b>{endpointLabel(pendingPort)}</b> — click target pin or press <kbd>Esc</kbd>
+                  </span>
+                  <button type="button" onClick={() => setPendingPort(null)}>Cancel</button>
+                </div>
+              ) : hoveredPinProbe ? (
+                <div className="hud-pill probe">
+                  <span className="probe-tag">PROBE</span>
+                  <b>{hoveredPinProbe.compId}.{hoveredPinProbe.portId.toUpperCase()}</b>
+                  <span className="probe-sub">({hoveredPinProbe.portName})</span>
+                  {hoveredPinProbe.voltage !== null && Number.isFinite(hoveredPinProbe.voltage) && (
+                    <span className={`probe-val ${hoveredPinProbe.logicLabel?.toLowerCase() || ""}`}>
+                      {hoveredPinProbe.voltage.toFixed(2)} V
+                      {hoveredPinProbe.logicLabel ? ` · ${hoveredPinProbe.logicLabel}` : ""}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="hud-pill subtle">
+                  <span>Click pin to wire · Drag parts to arrange · Tap switches/pots to toggle</span>
+                </div>
+              )}
+
+              {simTimes.length > 1 && (
+                <div className="hud-pill probe" style={{ gap: "8px" }} onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    onClick={() => setIsPlaying((p) => !p)}
+                    style={{ padding: "2px 8px", borderRadius: "5px", border: "1px solid #38bdf8", background: "#0f172a", color: "#38bdf8", cursor: "pointer", fontWeight: 700 }}
+                  >
+                    {isPlaying ? "⏸ Pause" : "▶ Play"}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={maxFrameIdx}
+                    value={Math.min(playbackIdx, maxFrameIdx)}
+                    onChange={(e) => {
+                      setIsPlaying(false);
+                      setPlaybackIdx(Number(e.target.value));
+                    }}
+                    style={{ width: "120px", accentColor: "#38bdf8" }}
+                  />
+                  <span style={{ fontFamily: "monospace", fontSize: "11px", color: "#e0f2fe" }}>
+                    {((simTimes[Math.min(playbackIdx, maxFrameIdx)] || 0) * 1000).toFixed(1)} / {((simTimes[maxFrameIdx] || 0) * 1000).toFixed(1)} ms
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPlaybackSpeed((s) => (s === 1 ? 2 : s === 2 ? 0.25 : 1))}
+                    style={{ padding: "2px 6px", borderRadius: "4px", border: "1px solid #334155", background: "#1e293b", color: "#94a3b8", cursor: "pointer", fontSize: "10px" }}
+                  >
+                    {playbackSpeed}x
+                  </button>
+                </div>
+              )}
+
+              {result && (
+                <div className={`hud-status-badge ${result.status === "VALID" ? "valid" : "invalid"}`}>
+                  {result.status === "VALID" ? "✓ SIM VALID" : `⚠ ${result.status}`}
+                </div>
+              )}
+            </div>
+
+            {/* Heatmap Legend when simulated */}
+            {heatmapEnabled && result?.status === "VALID" && (
+              <div className="heatmap-legend">
+                <span><i style={{ background: "#ef4444" }} /> ≥4.2V PWR</span>
+                <span><i style={{ background: "#22c55e" }} /> ≥2.0V HIGH</span>
+                <span><i style={{ background: "#38bdf8" }} /> Analog</span>
+                <span><i style={{ background: "#475569" }} /> 0V LOW/GND</span>
+              </div>
+            )}
+
+            {/* Floating Canvas Zoom & Bottom Drawer Controls */}
+            <div className="canvas-hud-bottom" onClick={(e) => e.stopPropagation()}>
+              <div className="hud-cluster">
+                <button
+                  type="button"
+                  className={bottomTab === "scope" ? "active" : ""}
+                  onClick={() => setBottomTab((t) => (t === "scope" ? "closed" : "scope"))}
+                >
+                  📈 Oscilloscope ({seriesList.length})
+                </button>
+                <button
+                  type="button"
+                  className={bottomTab === "wires" ? "active" : ""}
+                  onClick={() => setBottomTab((t) => (t === "wires" ? "closed" : "wires"))}
+                >
+                  🔌 Netlist ({experiment.connections.length})
+                </button>
+              </div>
+
+              <div className="hud-cluster">
+                <button type="button" onClick={() => setZoom((z) => Math.max(0.55, +(z - 0.1).toFixed(2)))}>−</button>
+                <span className="zoom-readout">{Math.round(zoom * 100)}%</span>
+                <button type="button" onClick={() => setZoom((z) => Math.min(1.6, +(z + 0.1).toFixed(2)))}>+</button>
+                <button type="button" onClick={() => setZoom(1)}>100%</button>
+              </div>
+            </div>
+
+            <Tinkercad2D
+                zoom={zoom}
+                experiment={experiment}
+                telemetry={result?.result?.metadata?.component_states || {}}
+                selectedId={selectedComponent}
+                onSelect={(id) => setSelectedComponent(id)}
+                onChangeExperiment={(nextExp) => setExperiment(nextExp)}
+                onToggleSwitch={(compId) =>
+                  setExperiment((prev) => ({
+                    ...prev,
+                    components: (prev.components || []).map((c) =>
+                      c.id === compId
+                        ? { ...c, parameters: { ...(c.parameters || {}), closed: !c.parameters?.closed } }
+                        : c
+                    ),
+                  }))
+                }
+                onUpdateParameter={(compId, key, val) =>
+                  setExperiment((prev) => ({
+                    ...prev,
+                    components: (prev.components || []).map((c) =>
+                      c.id === compId ? { ...c, parameters: { ...(c.parameters || {}), [key]: val } } : c
+                    ),
+                  }))
+                }
+              />
+          </div>
+
+          {/* Collapsible Bottom Drawer (Oscilloscope & Netlist) */}
+          {bottomTab !== "closed" && (
+            <div className="studio-bottom-drawer">
+              <div className="drawer-bar">
+                <div className="drawer-tabs">
+                  <button
+                    type="button"
+                    className={bottomTab === "scope" ? "active" : ""}
+                    onClick={() => setBottomTab("scope")}
+                  >
+                    Oscilloscope Waveforms ({seriesList.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={bottomTab === "wires" ? "active" : ""}
+                    onClick={() => setBottomTab("wires")}
+                  >
+                    Netlist & Wires ({experiment.connections.length})
+                  </button>
+                </div>
+                <button type="button" className="drawer-close" onClick={() => setBottomTab("closed")}>
+                  ▾ Hide
+                </button>
+              </div>
+
+              <div className="drawer-content">
+                {bottomTab === "scope" && (
+                  seriesList.length > 0 ? (
+                    <div className="scope-grid">
+                      {seriesList.map((s) => (
+                        <WaveformChart key={s.name} series={s} />
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="muted">
+                      Switch analysis mode to <b>Transient (Waveform)</b> and click <b>▶ Run</b> to capture node waveforms.
+                    </p>
+                  )
+                )}
+
+                {bottomTab === "wires" && (
+                  <div className="netlist-grid">
+                    {experiment.connections.length === 0 && (
+                      <p className="muted">No wires routed yet. Click any component terminal to start wiring.</p>
+                    )}
+                    {experiment.connections.map((connection, index) => {
+                      const net = nodeIds[index];
+                      const netV = net && nodeVoltageMap.has(net) ? nodeVoltageMap.get(net) : null;
+                      return (
+                        <div
+                          key={connection.id || index}
+                          className={`net-row ${selectedConnection === index ? "active" : ""}`}
+                        >
+                          <button
+                            type="button"
+                            className="net-select"
+                            onClick={() => {
+                              setSelectedConnection(index);
+                              setSelectedComponent(null);
+                              setRightDockOpen(true);
+                            }}
+                          >
+                            <span
+                              className="net-dot"
+                              style={{ background: connection.properties?.color || "#60a5fa" }}
+                            />
+                            <span className="net-endpoints">
+                              {(connection.endpoints || []).map(endpointLabel).join(" ↔ ")}
+                            </span>
+                            <b className="net-tag">{net || "?"}</b>
+                            {netV !== null && <em className="net-volt">{netV.toFixed(2)}V</em>}
+                          </button>
+                          <button
+                            type="button"
+                            className="net-del"
+                            onClick={() => deleteConnection(index)}
+                            title="Delete wire"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </main>
+
+        {/* Right Dock: Context-Sensitive Live Inspector */}
+        <aside className={`studio-dock right ${rightDockOpen ? "open" : "collapsed"}`}>
+          <div className="dock-header">
+            <button
+              type="button"
+              className="dock-collapse-btn"
+              onClick={() => setRightDockOpen((v) => !v)}
+              title={rightDockOpen ? "Collapse inspector" : "Expand inspector"}
+            >
+              {rightDockOpen ? "▸" : "◂"}
+            </button>
+            {rightDockOpen && (
+              <div style={{ flex: 1 }}>
+                <span className="dock-kicker">INSPECTOR</span>
+                <h3>{selected ? selected.name : selectedConnection !== null ? `Net ${selectedNodeId || "?"}` : "Circuit Overview"}</h3>
+              </div>
+            )}
+          </div>
+
+          {rightDockOpen && (
+            <div className="inspector-scroll">
+              {selected && (
+                <div className="inspector-body">
+                  <div className="inspector-card-head">
+                    <div>
+                      <span className="id-chip">{selected.id}</span>
+                      <small className="model-sub">{selected.model_id}</small>
+                    </div>
+                    <button type="button" className="danger-btn" onClick={() => deleteComponent(selected.id)}>
+                      Delete
+                    </button>
+                  </div>
+
+                  {/* === Dedicated Live IC Pinout & Telemetry Studio === */}
+                  {isSelectedIc && (
+                    <div className="ic-studio-panel">
+                      <div className="ic-studio-title">
+                        <span>LIVE IC PINOUT & TELEMETRY</span>
+                        <b className={selectedSimState?.active ? "ic-on" : "ic-off"}>
+                          {selectedSimState ? (selectedSimState.active ? "ACTIVE" : "STANDBY") : "NOT SIMULATED"}
+                        </b>
+                      </div>
+
+                      {/* Key IC Metrics Tiles */}
+                      {selectedSimState && (
+                        <div className="ic-kpi-grid">
+                          {selectedSimState.vcc != null && (
+                            <div className="kpi-tile">
+                              <small>VCC Supply</small>
+                              <strong>{Number(selectedSimState.vcc).toFixed(2)} V</strong>
+                            </div>
+                          )}
+                          {selectedSimState.vdd != null && (
+                            <div className="kpi-tile">
+                              <small>VDD Supply</small>
+                              <strong>{Number(selectedSimState.vdd).toFixed(2)} V</strong>
+                            </div>
+                          )}
+                          {selectedSimState.vin != null && (
+                            <div className="kpi-tile">
+                              <small>VIN Input</small>
+                              <strong>{Number(selectedSimState.vin).toFixed(2)} V</strong>
+                            </div>
+                          )}
+                          {selectedSimState.vout != null && (
+                            <div className="kpi-tile highlight">
+                              <small>VOUT Regulated</small>
+                              <strong>{Number(selectedSimState.vout).toFixed(2)} V</strong>
+                            </div>
+                          )}
+                          {selectedSimState.frequency_hz != null && (
+                            <div className="kpi-tile highlight">
+                              <small>Output Freq</small>
+                              <strong>{Number(selectedSimState.frequency_hz).toFixed(1)} Hz</strong>
+                            </div>
+                          )}
+                          {selectedSimState.out_v != null && (
+                            <div className="kpi-tile">
+                              <small>OUT Pin</small>
+                              <strong>{Number(selectedSimState.out_v).toFixed(2)} V</strong>
+                            </div>
+                          )}
+                          {selectedSimState.out1_v != null && (
+                            <div className="kpi-tile">
+                              <small>OUT1</small>
+                              <strong>{Number(selectedSimState.out1_v).toFixed(2)} V</strong>
+                            </div>
+                          )}
+                          {selectedSimState.out2_v != null && (
+                            <div className="kpi-tile">
+                              <small>OUT2</small>
+                              <strong>{Number(selectedSimState.out2_v).toFixed(2)} V</strong>
+                            </div>
+                          )}
+                          {selectedSimState.motor_v != null && (
+                            <div className="kpi-tile">
+                              <small>VMOT</small>
+                              <strong>{Number(selectedSimState.motor_v).toFixed(2)} V</strong>
+                            </div>
+                          )}
+                          {selectedSimState.vf != null && (
+                            <div className="kpi-tile">
+                              <small>IR LED Vf</small>
+                              <strong>{Number(selectedSimState.vf).toFixed(2)} V</strong>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Interactive Pin-by-Pin Table (Click a row to wire directly!) */}
+                      <div className="ic-pin-table-wrap">
+                        <table className="ic-pin-table">
+                          <thead>
+                            <tr>
+                              <th>#</th>
+                              <th>Pin</th>
+                              <th>Voltage</th>
+                              <th>State</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {Object.keys(selectedVisualSpec.pins || {}).map((pid, idx) => {
+                              const info = selectedIcPinTelemetry[pid] || { voltage: null, role: "idle" };
+                              const isPending =
+                                pendingPort?.component_id === selected.id && pendingPort?.port_id === pid;
+                              return (
+                                <tr
+                                  key={pid}
+                                  className={isPending ? "pin-row-pending" : ""}
+                                  onClick={() => selectPort(selected.id, pid)}
+                                  title="Click to wire this IC pin on the schematic"
+                                >
+                                  <td className="pin-num">{idx + 1}</td>
+                                  <td className="pin-name">{pid.toUpperCase()}</td>
+                                  <td className="pin-volt">
+                                    {info.voltage !== null && Number.isFinite(info.voltage)
+                                      ? `${info.voltage.toFixed(2)} V`
+                                      : "—"}
+                                  </td>
+                                  <td>
+                                    <span className={`pin-state-pill ${info.role}`}>
+                                      {info.role.toUpperCase()}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Numeric Parameters */}
+                  {(selectedModel?.parameters || []).filter((p) => p.data_type !== "string").length > 0 && (
+                    <div className="param-section">
+                      <h4>Parameters</h4>
+                      <div className="param-grid">
+                        {(selectedModel?.parameters || [])
+                          .filter((p) => p.data_type !== "string")
+                          .map((parameter) => (
+                            <label key={parameter.id} className="param-field">
+                              <span>
+                                {parameter.name || parameter.id}
+                                {parameter.unit ? ` (${parameter.unit})` : ""}
+                              </span>
+                              <input
+                                type="number"
+                                step="any"
+                                value={selected.parameters?.[parameter.id] ?? ""}
+                                onChange={(e) =>
+                                  updateParameter(selected.id, parameter.id, e.target.value, parameter.data_type)
+                                }
+                              />
+                            </label>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Interactive Hardware Controls (Pushbutton / Potentiometer) */}
+                  {selected.model_id === "switch.push_button_no" && (
+                    <div className="interactive-widget">
+                      <span>Pushbutton Contact</span>
+                      <button
+                        type="button"
+                        className={selected.initial_state?.pressed ? "studio-btn run-cta" : "studio-btn ghost"}
+                        onClick={() => togglePushButton(selected.id)}
+                      >
+                        {selected.initial_state?.pressed ? "Pressed (Closed)" : "Released (Open)"}
+                      </button>
+                    </div>
+                  )}
+
+                  {selected.model_id === "passive.potentiometer" && (
+                    <div className="interactive-widget">
+                      <span>
+                        Wiper Position: <b>{Math.round((Number(selected.parameters?.position ?? 0.5)) * 100)}%</b>
+                      </span>
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        value={selected.parameters?.position ?? 0.5}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          updateParameter(selected.id, "position", val, "number");
+                          updateParameter(selected.id, "wiper", val, "number");
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  {/* MCU Firmware & Live Telemetry */}
+                  {(selectedModel?.parameters || [])
+                    .filter((p) => p.data_type === "string")
+                    .map((parameter) => (
+                      <div key={parameter.id} className="mcu-section">
+                        <div className="mcu-code-head">
+                          <strong>{parameter.name || "Firmware"}</strong>
+                          <select
+                            defaultValue=""
+                            onChange={(e) => {
+                              if (e.target.value && MCU_DEMO_SKETCHES[e.target.value]) {
+                                updateParameter(selected.id, parameter.id, MCU_DEMO_SKETCHES[e.target.value], "string");
+                              }
+                            }}
+                          >
+                            <option value="" disabled>Load sketch…</option>
+                            {Object.keys(MCU_DEMO_SKETCHES).map((label) => (
+                              <option key={label} value={label}>{label}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <textarea
+                          rows={8}
+                          spellCheck={false}
+                          className="mcu-editor"
+                          value={selected.parameters?.[parameter.id] ?? ""}
+                          onChange={(e) => updateParameter(selected.id, parameter.id, e.target.value, "string")}
+                        />
+
+                        {selectedMcuTelemetry && (
+                          <div className="mcu-telemetry-stack">
+                            {selectedMcuTelemetry.electrical_alerts?.length > 0 && (
+                              <div className="mcu-alert-box">
+                                <strong>⚠ Electrical Protection Alert</strong>
+                                <ul>
+                                  {selectedMcuTelemetry.electrical_alerts.map((al, i) => (
+                                    <li key={i}>{al.message}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+
+                            <div className="mcu-box">
+                              <div className="mcu-box-head">
+                                <strong>Serial Monitor</strong>
+                                <span>{selectedMcuTelemetry.serial_lines?.length || 0} lines</span>
+                              </div>
+                              <pre className="serial-out">
+                                {selectedMcuTelemetry.serial_lines?.length
+                                  ? selectedMcuTelemetry.serial_lines.map((l) => `[${l.time_ms}ms] ${l.text}`).join("\n")
+                                  : "No Serial.println() output yet."}
+                              </pre>
+                            </div>
+
+                            {Object.keys(selectedMcuTelemetry.pin_states || {}).length > 0 && (
+                              <div className="mcu-box">
+                                <div className="mcu-box-head">
+                                  <strong>Live GPIO & ADC Pins</strong>
+                                </div>
+                                <table className="ic-pin-table">
+                                  <thead>
+                                    <tr>
+                                      <th>Pin</th>
+                                      <th>Mode</th>
+                                      <th>State</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {Object.entries(selectedMcuTelemetry.pin_states).map(([pin, info]) => (
+                                      <tr key={pin}>
+                                        <td className="pin-name">{pin.toUpperCase()}</td>
+                                        <td>{info.mode}</td>
+                                        <td>
+                                          <span className={`pin-state-pill ${info.logic === "HIGH" ? "high" : "low"}`}>
+                                            {info.logic || `${info.voltage ?? 0}V`}
+                                          </span>
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+
+                  {/* Standard Component Measurements (Voltage / Current / Power) */}
+                  {result?.status === "VALID" && selectedMeasurements.length > 0 && (
+                    <div className="ic-kpi-grid" style={{ marginTop: "12px" }}>
+                      {[
+                        ["Voltage", componentMeasurement("component_voltage:")],
+                        ["Current", componentMeasurement("component_current:")],
+                        [
+                          selected.model_id.startsWith("source.") ? "Delivered" : "Power",
+                          componentMeasurement(
+                            selected.model_id.startsWith("source.")
+                              ? "component_delivered_power:"
+                              : "component_power:"
+                          ),
+                        ],
+                      ]
+                        .filter(([, m]) => m)
+                        .map(([label, m]) => (
+                          <div className="kpi-tile" key={label}>
+                            <small>{label}</small>
+                            <strong>
+                              {formatValue(m.value)} {m.unit}
+                            </strong>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Selected Wire / Net Inspector */}
+              {!selected && selectedConnection !== null && (
+                <div className="inspector-body">
+                  <div className="inspector-card-head">
+                    <div>
+                      <span className="id-chip">NET {selectedNodeId || "UNRESOLVED"}</span>
+                      <small className="model-sub">Wire #{selectedConnection + 1}</small>
+                    </div>
+                    <button type="button" className="danger-btn" onClick={() => deleteConnection(selectedConnection)}>
+                      Delete
+                    </button>
+                  </div>
+
+                  <div className="param-section">
+                    <h4>Wire Color</h4>
+                    <div className="wire-swatches">
+                      {WIRE_PALETTE.map((sw) => (
+                        <button
+                          key={sw.id}
+                          type="button"
+                          className="swatch-dot"
+                          style={{ backgroundColor: sw.color }}
+                          title={sw.label}
+                          onClick={() => updateWireColor(selectedConnection, sw.color)}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  {selectedNodeMeasurement ? (
+                    <div className="kpi-tile highlight" style={{ marginTop: "12px" }}>
+                      <small>{analysisType === "transient" ? "Final Node Voltage" : "Node Voltage"}</small>
+                      <strong>{formatValue(selectedNodeMeasurement.value)} V</strong>
+                    </div>
+                  ) : (
+                    <p className="muted" style={{ marginTop: "12px" }}>
+                      Run simulation to inspect live node voltage. Ground reference is 0 V.
+                    </p>
+                  )}
+
+                  {selectedNodeSeries && (
+                    <div style={{ marginTop: "12px" }}>
+                      <WaveformChart series={selectedNodeSeries} />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Empty Selection: Circuit Summary & Diagnostics */}
+              {!selected && selectedConnection === null && (
+                <div className="inspector-body">
+                  <div className="ic-kpi-grid">
+                    <div className="kpi-tile">
+                      <small>Components</small>
+                      <strong>{experiment.components.length}</strong>
+                    </div>
+                    <div className="kpi-tile">
+                      <small>Connections</small>
+                      <strong>{experiment.connections.length}</strong>
+                    </div>
+                  </div>
+
+                  {inspection && (
+                    <div className="summary-card">
+                      <strong>Structural Check: {inspection.analysis?.status}</strong>
+                      <small>{inspection.analysis?.diagnostics?.length ?? 0} diagnostics</small>
+                    </div>
+                  )}
+
+                  {result && result.status !== "VALID" && (
+                    <div className="mcu-alert-box">
+                      <strong>Simulation Diagnostics</strong>
+                      {(result.result?.diagnostics || result.analysis?.diagnostics || []).map((item, idx) => (
+                        <p key={idx} style={{ margin: "6px 0 0", fontSize: "11px" }}>
+                          <b>{item.code}</b>: {item.message}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="shortcut-card">
+                    <h4>Studio Shortcuts</h4>
+                    <ul>
+                      <li><kbd>/</kbd> Search component library</li>
+                      <li><kbd>Ctrl</kbd> + <kbd>Enter</kbd> Run simulation</li>
+                      <li><kbd>Esc</kbd> Cancel active wire</li>
+                      <li><kbd>Del</kbd> Delete selected part/wire</li>
+                    </ul>
+                  </div>
+
+                  {result && (
+                    <details className="raw-json">
+                      <summary>Raw Simulation Metadata</summary>
+                      <pre>{JSON.stringify(result, null, 2)}</pre>
+                    </details>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}

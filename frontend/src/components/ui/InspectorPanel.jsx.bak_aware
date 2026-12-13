@@ -1,0 +1,452 @@
+import React from "react";
+import { getComponentSpec } from "../index.js";
+import {
+  getAllComponentWorldPorts,
+  findNearestBoardHole,
+} from "../../utils/breadboardGeometry.js";
+import { WIRE_COLORS } from "../../utils/wireRouting.js";
+
+const DEMO_SKETCH = `#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <Adafruit_NeoPixel.h>
+
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+Adafruit_NeoPixel ring(12, 6, NEO_GRB + NEO_KHZ800);
+
+void setup() {
+  Serial.begin(9600);
+  pinMode(13, OUTPUT);
+  pinMode(9, OUTPUT);
+  pinMode(10, OUTPUT);
+  pinMode(11, OUTPUT);
+
+  digitalWrite(13, HIGH);
+  analogWrite(9, 40);
+  analogWrite(10, 220);
+  analogWrite(11, 255);
+
+  display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  display.clearDisplay();
+  display.println("MGIXLAB LIVE OK");
+  display.println("OLED + RGB + RING");
+  display.display();
+
+  ring.begin();
+  for (int i = 0; i < 12; i++) {
+    ring.setPixelColor(i, ring.Color(0, 180, 255));
+  }
+  ring.show();
+
+  Serial.println("System booted: D13=HIGH, RGB=CYAN, OLED+Ring ON");
+}
+
+void loop() {
+  delay(100);
+}`;
+
+function formatComponentStateSummary(st) {
+  if (!st || typeof st !== "object") return "Idle";
+  if (st.kind === "led") return `${st.on ? "ON" : "OFF"} · ${st.voltage_drop ?? 0}V · ${st.current_ma ?? 0}mA`;
+  if (st.kind === "rgb_led") return `R:${st.red_pct ?? 0}% G:${st.green_pct ?? 0}% B:${st.blue_pct ?? 0}%`;
+  if (st.kind === "neopixel_ring") return `${st.active ? "ACTIVE" : "OFF"} · ${(st.pixels || []).length} LEDs`;
+  if (st.kind === "oled_display" || st.kind === "lcd_character") {
+    const lines = (st.lines || []).filter(Boolean);
+    return lines.length ? lines.join(" | ") : st.backlight ? "Powered (Blank)" : "Unpowered";
+  }
+  if (st.kind === "dc_motor" || st.kind === "stepper_motor") return `${st.rpm ?? 0} RPM · ${st.current_ma ?? 0}mA`;
+  if (st.kind === "servo") return `${st.angle ?? 90}° (${st.pulse_us ?? 1500}µs)`;
+  if (st.kind === "voltmeter") return `${st.voltage ?? 0} V`;
+  if (st.kind === "ammeter") return `${st.current_ma ?? 0} mA`;
+  if (st.kind === "buzzer") return st.active ? `BUZZING (${st.frequency_hz ?? 0}Hz)` : "Silent";
+  if (st.kind === "switch") return (st.pressed || st.closed) ? "CLOSED (ON)" : "OPEN (OFF)";
+  if (typeof st.voltage === "number") return `${st.voltage} V`;
+  return st.kind || "Active";
+}
+
+export default function InspectorPanel({
+  selectedComponent,
+  selectedWire,
+  boards = [],
+  connectivityNets = {},
+  simState = {},
+  isSimRunning = false,
+  onUpdateComponent,
+  onDeleteComponent,
+  onUpdateWire,
+  onDeleteWire,
+}) {
+  const netCount = Object.keys(connectivityNets).length;
+  const spec = selectedComponent
+    ? getComponentSpec(selectedComponent.modelId || selectedComponent.type)
+    : null;
+  const worldPorts = selectedComponent
+    ? getAllComponentWorldPorts(selectedComponent, spec)
+    : [];
+  const isMcu =
+    selectedComponent?.modelId?.startsWith("mcu.") ||
+    typeof selectedComponent?.parameters?.firmware === "string";
+
+  const compStates = simState?.componentStates || {};
+  const mcuTelemetry = simState?.mcuTelemetry || {};
+  const simError = simState?.error || null;
+
+  const serialLines = Object.entries(mcuTelemetry).flatMap(([mcuId, tel]) =>
+    (tel?.serial_lines || []).map((ln, idx) => ({
+      key: `${mcuId}_${idx}`,
+      mcuId,
+      text: typeof ln === "string" ? ln : ln?.text ?? "",
+    }))
+  );
+
+  const diagnostics = Object.entries(mcuTelemetry).flatMap(([mcuId, tel]) => [
+    ...(tel?.diagnostics || []).map((d) => `${mcuId}: ${d}`),
+    ...(tel?.electrical_alerts || []).map((a) => `${mcuId}: ${a.message || a.code}`),
+  ]);
+
+  const selectedLiveState = selectedComponent ? compStates[selectedComponent.id] : null;
+
+  return (
+    <aside id="mgix-inspector-panel">
+      <style>{`
+        #mgix-inspector-panel {
+          width: 310px;
+          min-width: 310px;
+          max-width: 310px;
+          height: 100%;
+          background: #0f172a;
+          border-left: 1px solid #1e293b;
+          padding: 12px;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          overflow-y: auto;
+          box-sizing: border-box;
+          font-size: 12px;
+          color: #e2e8f0;
+        }
+        #mgix-inspector-panel * {
+          box-sizing: border-box;
+        }
+        #mgix-inspector-panel .insp-btn {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          height: 28px;
+          padding: 0 10px;
+          border-radius: 6px;
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+          border: 1px solid #334155;
+          background: #1e293b;
+          color: #f8fafc;
+        }
+        #mgix-inspector-panel .insp-btn:hover {
+          border-color: #38bdf8;
+        }
+        #mgix-inspector-panel .insp-btn.accent {
+          background: #0284c7;
+          border-color: #38bdf8;
+          color: #ffffff;
+        }
+        #mgix-inspector-panel .insp-btn.danger {
+          background: #7f1d1d;
+          border-color: #991b1b;
+          color: #fecaca;
+          height: 26px;
+          padding: 0 8px;
+        }
+        #mgix-inspector-panel .insp-input {
+          width: 100%;
+          height: 28px;
+          padding: 0 8px;
+          background: #020617;
+          border: 1px solid #334155;
+          border-radius: 5px;
+          color: #f8fafc;
+          font-size: 12px;
+          outline: none;
+        }
+        #mgix-inspector-panel .insp-textarea {
+          width: 100%;
+          min-height: 150px;
+          padding: 8px;
+          background: #020617;
+          border: 1px solid #334155;
+          border-radius: 6px;
+          color: #a5f3fc;
+          font-family: monospace;
+          font-size: 11px;
+          line-height: 1.4;
+          resize: vertical;
+          outline: none;
+        }
+        #mgix-inspector-panel .card-box {
+          padding: 9px;
+          border-radius: 6px;
+          background: #020617;
+          border: 1px solid #1e293b;
+        }
+      `}</style>
+
+      {selectedWire ? (
+        <>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid #1e293b", paddingBottom: 8 }}>
+            <span style={{ fontWeight: 700, textTransform: "uppercase", fontSize: 11, color: "#cbd5e1" }}>
+              Wire Inspector
+            </span>
+            <button type="button" className="insp-btn danger" onClick={() => onDeleteWire(selectedWire.id)}>
+              Delete
+            </button>
+          </div>
+          <div>
+            <div style={{ color: "#94a3b8", marginBottom: 6 }}>Wire Color</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
+              {WIRE_COLORS.map((c) => (
+                <button
+                  key={c.hex}
+                  type="button"
+                  onClick={() => onUpdateWire(selectedWire.id, { color: c.hex })}
+                  title={c.name}
+                  style={{
+                    height: 26,
+                    borderRadius: 5,
+                    backgroundColor: c.hex,
+                    border: selectedWire.color === c.hex ? "2px solid #ffffff" : "1px solid #334155",
+                    cursor: "pointer",
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        </>
+      ) : !selectedComponent ? (
+        <>
+          <div style={{ fontWeight: 700, textTransform: "uppercase", fontSize: 11, color: "#cbd5e1", borderBottom: "1px solid #1e293b", paddingBottom: 8 }}>
+            Circuit Inspector & Telemetry
+          </div>
+          <p style={{ color: "#94a3b8", lineHeight: 1.45, margin: 0, fontSize: 11 }}>
+            Click your <b style={{ color: "#38bdf8" }}>Arduino Uno</b> to edit its C++ firmware, or click any component/pin to inspect live voltages and nets.
+          </p>
+        </>
+      ) : (
+        <>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", borderBottom: "1px solid #1e293b", paddingBottom: 8, gap: 8 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 700, color: "#f8fafc", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {spec?.label || selectedComponent.modelId}
+              </div>
+              <div style={{ fontSize: 11, fontFamily: "monospace", color: "#94a3b8" }}>
+                {selectedComponent.modelId}
+              </div>
+            </div>
+            <button type="button" className="insp-btn danger" onClick={() => onDeleteComponent(selectedComponent.id)}>
+              Delete
+            </button>
+          </div>
+
+          {isSimRunning && (
+            <div className="card-box" style={{ borderColor: "#0284c7" }}>
+              <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", color: "#38bdf8", marginBottom: 3 }}>
+                Live Component State
+              </div>
+              <div style={{ fontFamily: "monospace", fontSize: 11, color: "#f8fafc" }}>
+                {formatComponentStateSummary(selectedLiveState)}
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <div>
+              <label style={{ display: "block", color: "#94a3b8", marginBottom: 4 }}>Designator</label>
+              <input
+                type="text"
+                className="insp-input"
+                value={selectedComponent.designator || ""}
+                onChange={(e) => onUpdateComponent(selectedComponent.id, { designator: e.target.value })}
+                placeholder="R1, U1..."
+              />
+            </div>
+            <div>
+              <label style={{ display: "block", color: "#94a3b8", marginBottom: 4 }}>Value / Resistance</label>
+              <input
+                type="text"
+                className="insp-input"
+                value={selectedComponent.value || ""}
+                onChange={(e) => {
+                  const valStr = e.target.value;
+                  const num = parseFloat(valStr);
+                  const nextParams = { ...(selectedComponent.parameters || {}) };
+                  if (!Number.isNaN(num)) {
+                    const mid = selectedComponent.modelId || "";
+                    const low = valStr.toLowerCase();
+                    const scale = low.includes("k") ? 1e3 : low.includes("m") && !low.includes("ma") ? 1e-3 : low.includes("u") ? 1e-6 : low.includes("n") ? 1e-9 : 1;
+                    if (mid.includes("resistor")) nextParams.resistance = num * scale;
+                    else if (mid.startsWith("source.")) nextParams.voltage = num;
+                    else if (mid.includes("capacitor")) nextParams.capacitance = num * scale;
+                    else if (mid.includes("inductor")) nextParams.inductance = num * scale;
+                  }
+                  onUpdateComponent(selectedComponent.id, { value: valStr, parameters: nextParams });
+                }}
+                placeholder="220, 1k, 5V..."
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="insp-btn"
+            style={{ width: "100%" }}
+            onClick={() =>
+              onUpdateComponent(selectedComponent.id, {
+                rotation: ((selectedComponent.rotation || 0) + 90) % 360,
+              })
+            }
+          >
+            Rotate 90° (Current: {selectedComponent.rotation || 0}°)
+          </button>
+
+          {isMcu && (
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                <label style={{ fontWeight: 700, color: "#cbd5e1" }}>
+                  Arduino C++ Firmware
+                </label>
+                <button
+                  type="button"
+                  className="insp-btn accent"
+                  style={{ height: 22, padding: "0 7px", fontSize: 10 }}
+                  onClick={() =>
+                    onUpdateComponent(selectedComponent.id, {
+                      parameters: { ...(selectedComponent.parameters || {}), firmware: DEMO_SKETCH },
+                    })
+                  }
+                >
+                  Load Test Sketch
+                </button>
+              </div>
+              <textarea
+                className="insp-textarea"
+                value={selectedComponent.parameters?.firmware || ""}
+                onChange={(e) =>
+                  onUpdateComponent(selectedComponent.id, {
+                    parameters: { ...(selectedComponent.parameters || {}), firmware: e.target.value },
+                  })
+                }
+                placeholder="Click 'Load Test Sketch' or write void setup() / void loop()..."
+              />
+            </div>
+          )}
+
+          <div>
+            <div style={{ fontWeight: 700, color: "#cbd5e1", marginBottom: 4 }}>
+              Pin Alignment ({worldPorts.length} pins)
+            </div>
+            <div style={{ maxHeight: 150, overflowY: "auto", border: "1px solid #1e293b", borderRadius: 6, backgroundColor: "#020617" }}>
+              {worldPorts.map((wp) => {
+                const hole = findNearestBoardHole(wp.x, wp.y, boards, 2.5);
+                return (
+                  <div
+                    key={wp.portName}
+                    style={{
+                      padding: "4px 8px",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      borderBottom: "1px solid #0f172a",
+                      fontSize: 11,
+                    }}
+                  >
+                    <span style={{ fontFamily: "monospace", color: "#38bdf8" }}>{wp.label}</span>
+                    {hole ? (
+                      <span style={{ padding: "1px 5px", borderRadius: 4, backgroundColor: "rgba(16,185,129,0.18)", color: "#6ee7b7", fontFamily: "monospace" }}>
+                        {hole.id} ({hole.net})
+                      </span>
+                    ) : (
+                      <span style={{ color: "#64748b", fontFamily: "monospace" }}>
+                        ({Math.round(wp.x)}, {Math.round(wp.y)})
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+
+      <div className="card-box">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+          <span style={{ fontWeight: 700, color: "#cbd5e1", fontSize: 11 }}>Serial Monitor</span>
+          <span style={{ fontSize: 10, fontFamily: "monospace", color: isSimRunning ? "#10b981" : "#64748b" }}>
+            {isSimRunning ? "9600 baud · LIVE" : "OFFLINE"}
+          </span>
+        </div>
+        <div
+          style={{
+            maxHeight: 96,
+            overflowY: "auto",
+            background: "#000000",
+            border: "1px solid #1e293b",
+            borderRadius: 4,
+            padding: "6px 8px",
+            fontFamily: "monospace",
+            fontSize: 10.5,
+            color: "#4ade80",
+            lineHeight: 1.4,
+          }}
+        >
+          {serialLines.length === 0 ? (
+            <span style={{ color: "#64748b" }}>
+              {isSimRunning
+                ? "No Serial.println() output yet (check Arduino firmware)."
+                : "Start simulation to view Serial output."}
+            </span>
+          ) : (
+            serialLines.map((item) => <div key={item.key}>{item.text}</div>)
+          )}
+        </div>
+      </div>
+
+      <div className="card-box">
+        <div style={{ fontWeight: 700, color: "#cbd5e1", fontSize: 11, marginBottom: 4 }}>
+          Circuit Telemetry & Nets ({netCount})
+        </div>
+        {simError && (
+          <div style={{ padding: "6px 8px", marginBottom: 6, borderRadius: 4, background: "#450a0a", border: "1px solid #991b1b", color: "#fecaca", fontSize: 10.5 }}>
+            {simError}
+          </div>
+        )}
+        {diagnostics.length > 0 && (
+          <div style={{ padding: "6px 8px", marginBottom: 6, borderRadius: 4, background: "#422006", border: "1px solid #a16207", color: "#fde68a", fontSize: 10.5 }}>
+            {diagnostics.map((d, i) => (
+              <div key={i}>{d}</div>
+            ))}
+          </div>
+        )}
+        <div style={{ maxHeight: 150, overflowY: "auto", fontSize: 10.5, fontFamily: "monospace" }}>
+          {isSimRunning && Object.keys(compStates).length > 0 ? (
+            Object.entries(compStates).map(([cid, st]) => (
+              <div key={cid} style={{ padding: "3px 0", borderBottom: "1px solid #0f172a" }}>
+                <span style={{ color: "#38bdf8" }}>{cid}</span>:{" "}
+                <span style={{ color: "#cbd5e1" }}>{formatComponentStateSummary(st)}</span>
+              </div>
+            ))
+          ) : netCount === 0 ? (
+            <span style={{ color: "#64748b" }}>Wire components or place on breadboard to form nets.</span>
+          ) : (
+            Object.entries(connectivityNets)
+              .slice(0, 10)
+              .map(([netId, nodes]) => (
+                <div key={netId} style={{ padding: "3px 0", borderBottom: "1px solid #0f172a" }}>
+                  <span style={{ color: "#38bdf8" }}>{netId.replace("net:", "")}</span>:{" "}
+                  <span style={{ color: "#94a3b8" }}>{nodes.length} nodes</span>
+                </div>
+              ))
+          )}
+        </div>
+      </div>
+    </aside>
+  );
+}

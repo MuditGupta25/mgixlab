@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<script>
+(function() {
+  if (window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost') {
+    const apiBase = () => window.__MGIXLAB_API_BASE__ || 'http://127.0.0.1:8000';
+    const wsBase = () => window.__MGIXLAB_WS_BASE__ || 'ws://127.0.0.1:8000';
+    const rewriteHttp = (raw) => {
+      if (typeof raw !== 'string') return raw;
+      if (raw.startsWith('/')) return apiBase() + raw;
+      if (raw.startsWith('http://localhost:8000') || raw.startsWith('http://127.0.0.1:8000')) {
+        const u = new URL(raw);
+        return apiBase() + u.pathname + u.search;
+      }
+      return raw;
+    };
+    const origFetch = window.fetch.bind(window);
+    window.fetch = function(input, init) {
+      if (typeof input === 'string') {
+        input = rewriteHttp(input);
+      } else if (input instanceof Request) {
+        input = new Request(rewriteHttp(input.url), input);
+      }
+      return origFetch(input, init);
+    };
+    const origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+      return origOpen.call(this, method, rewriteHttp(url), ...rest);
+    };
+    const OrigWS = window.WebSocket;
+    window.WebSocket = function(url, protocols) {
+      if (typeof url === 'string') {
+        url = url
+          .replace(/^wss?:\/\/tauri\.localhost(:\d+)?/, wsBase())
+          .replace(/^ws:\/\/(localhost|127\.0\.0\.1):8000/, wsBase());
+      }
+      return protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+    };
+    window.WebSocket.prototype = OrigWS.prototype;
+  }
+})();
+</script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0c1017" />
+  <title>MGIXLAB — Unified Simulator</title>
+  <link rel="icon" href="data:," />
+  </head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.jsx"></script>
+</body>
+</html>

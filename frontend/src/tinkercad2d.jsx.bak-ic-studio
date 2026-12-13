@@ -1,0 +1,1647 @@
+import React from "react";
+
+const BBOXES = {
+  "arduino-mega-2560.png": [
+    102,
+    309,
+    921,
+    714
+  ],
+  "arduino-nano.png": [
+    102,
+    352,
+    921,
+    671
+  ],
+  "arduino-uno.png": [
+    102,
+    221,
+    921,
+    802
+  ],
+  "breadboard-perfboard.png": [
+    81,
+    225,
+    942,
+    798
+  ],
+  "breadboard-solderless.png": [
+    81,
+    369,
+    942,
+    654
+  ],
+  "buzzer.png": [
+    257,
+    102,
+    766,
+    921
+  ],
+  "ceramic-capacitor.png": [
+    393,
+    102,
+    630,
+    921
+  ],
+  "current-source.png": [
+    102,
+    247,
+    921,
+    776
+  ],
+  "dc-motor.png": [
+    102,
+    319,
+    921,
+    704
+  ],
+  "diode.png": [
+    102,
+    462,
+    921,
+    561
+  ],
+  "dip-ic.png": [
+    102,
+    102,
+    921,
+    921
+  ],
+  "electrolytic-capacitor.png": [
+    416,
+    102,
+    607,
+    921
+  ],
+  "esp32-devkit.png": [
+    102,
+    292,
+    921,
+    731
+  ],
+  "esp32-nodemcu.png": [
+    102,
+    304,
+    921,
+    719
+  ],
+  "esp32-s3.png": [
+    102,
+    363,
+    921,
+    660
+  ],
+  "inductor.png": [
+    102,
+    430,
+    921,
+    593
+  ],
+  "lcd-16x2.png": [
+    102,
+    327,
+    921,
+    696
+  ],
+  "led.png": [
+    438,
+    102,
+    584,
+    921
+  ],
+  "npn-transistor.png": [
+    403,
+    102,
+    620,
+    921
+  ],
+  "potentiometer.png": [
+    314,
+    102,
+    709,
+    921
+  ],
+  "pushbutton.png": [
+    102,
+    279,
+    921,
+    744
+  ],
+  "raspberry-pi-pico.png": [
+    102,
+    347,
+    921,
+    676
+  ],
+  "resistor.png": [
+    102,
+    468,
+    921,
+    555
+  ],
+  "seven-segment.png": [
+    285,
+    102,
+    738,
+    921
+  ],
+  "slide-switch.png": [
+    104,
+    102,
+    919,
+    921
+  ],
+  "voltage-source.png": [
+    102,
+    247,
+    921,
+    776
+  ]
+};
+const PIN_ROWS = {
+  "pico_top": [
+    [
+      142,
+      181,
+      221,
+      261,
+      301,
+      341,
+      381,
+      421,
+      461,
+      501,
+      541,
+      581,
+      621,
+      661,
+      701,
+      741,
+      780,
+      820,
+      860,
+      900
+    ],
+    372
+  ],
+  "pico_bot": [
+    [
+      142,
+      181,
+      221,
+      261,
+      301,
+      341,
+      381,
+      421,
+      461,
+      501,
+      541,
+      581,
+      621,
+      661,
+      701,
+      741,
+      781,
+      820,
+      860,
+      900
+    ],
+    651
+  ],
+  "nano_top": [
+    [
+      207,
+      252,
+      297,
+      342,
+      387,
+      432,
+      477,
+      522,
+      567,
+      612,
+      657,
+      702,
+      747,
+      792,
+      837
+    ],
+    375
+  ],
+  "nano_bot": [
+    [
+      207,
+      252,
+      297,
+      342,
+      387,
+      432,
+      477,
+      522,
+      567,
+      612,
+      657,
+      702,
+      747,
+      792,
+      838
+    ],
+    645
+  ],
+  "esp32_top": [
+    [
+      295,
+      334,
+      374,
+      413,
+      452,
+      492,
+      532,
+      571,
+      611,
+      650,
+      690,
+      729,
+      769,
+      808,
+      848
+    ],
+    313
+  ],
+  "esp32_bot": [
+    [
+      295,
+      334,
+      374,
+      413,
+      452,
+      492,
+      532,
+      571,
+      611,
+      650,
+      690,
+      729,
+      769,
+      808,
+      848
+    ],
+    708
+  ],
+  "nodemcu_top": [
+    [
+      148,
+      189,
+      231,
+      272,
+      314,
+      355,
+      397,
+      438,
+      480,
+      521,
+      563,
+      604,
+      646,
+      687,
+      729,
+      770,
+      811,
+      853,
+      894
+    ],
+    324
+  ],
+  "nodemcu_bot": [
+    [
+      148,
+      189,
+      231,
+      272,
+      314,
+      355,
+      397,
+      438,
+      480,
+      521,
+      563,
+      604,
+      646,
+      687,
+      729,
+      770,
+      811,
+      853,
+      894
+    ],
+    697
+  ],
+  "esp32s3_top": [
+    [
+      202,
+      232,
+      262,
+      292,
+      322,
+      351,
+      381,
+      411,
+      441,
+      470,
+      500,
+      530,
+      560,
+      590,
+      619,
+      649,
+      679,
+      709,
+      738,
+      768,
+      798,
+      828
+    ],
+    376
+  ],
+  "esp32s3_bot": [
+    [
+      202,
+      232,
+      262,
+      292,
+      322,
+      351,
+      381,
+      411,
+      441,
+      470,
+      500,
+      530,
+      560,
+      590,
+      619,
+      649,
+      679,
+      709,
+      738,
+      768,
+      798,
+      828
+    ],
+    644
+  ]
+};
+
+function buildRow(names, rowSpec) {
+  const [xs, y] = rowSpec;
+  const map = {};
+  names.forEach((name, i) => {
+    map[name] = [xs[i], y];
+  });
+  return map;
+}
+
+const UNO_PINS = {
+  scl: [368, 246], sda: [397, 246], aref: [425, 246], gnd: [454, 246],
+  d13: [482, 246], d12: [511, 246], d11: [539, 246], d10: [568, 246],
+  d9: [596, 246], d8: [625, 246],
+  d7: [667, 246], d6: [695, 246], d5: [724, 246], d4: [752, 246],
+  d3: [781, 246], d2: [809, 246], d1: [838, 246], d0: [866, 246],
+  ioref: [475, 773], reset: [504, 773], "3v3": [532, 773], "5v": [561, 773],
+  gnd1: [589, 773], gnd2: [618, 773], vin: [646, 773],
+  a0: [698, 773], a1: [726, 773], a2: [755, 773], a3: [783, 773], a4: [812, 773], a5: [840, 773],
+};
+
+const MEGA_PINS = {
+  scl: [293, 328], sda: [311, 328], aref: [329, 328], gnd: [347, 328],
+  d13: [365, 328], d12: [383, 328], d11: [401, 328], d10: [419, 328],
+  d9: [437, 328], d8: [455, 328],
+  d7: [496, 328], d6: [515, 328], d5: [535, 328], d4: [554, 328],
+  d3: [574, 328], d2: [593, 328], d1: [613, 328], d0: [632, 328],
+  d14: [656, 328], d15: [675, 328], d16: [695, 328], d17: [714, 328],
+  d18: [734, 328], d19: [753, 328], d20: [773, 328], d21: [792, 328],
+  "3v3": [398, 694], "5v": [416, 694], gnd1: [434, 694], gnd2: [452, 694], vin: [470, 694],
+  a0: [516, 694], a1: [535, 694], a2: [555, 694], a3: [574, 694],
+  a4: [594, 694], a5: [613, 694], a6: [633, 694], a7: [652, 694],
+};
+
+const NANO_PINS = {
+  ...buildRow(["d1", "d0", "reset", "gnd", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11", "d12"], PIN_ROWS.nano_top),
+  ...buildRow(["vin", "gnd2", "rst2", "5v", "a7", "a6", "a5", "a4", "a3", "a2", "a1", "a0", "aref", "3v3", "d13"], PIN_ROWS.nano_bot),
+};
+
+const ESP32_PINS = {
+  ...buildRow(["vin", "gnd", "gpio13", "gpio12", "gpio14", "gpio27", "gpio26", "gpio25", "gpio33", "gpio32", "gpio35", "gpio34", "vn", "a0", "en"], PIN_ROWS.esp32_top),
+  ...buildRow(["3v3", "gnd2", "gpio15", "gpio2", "gpio4", "rx2", "tx2", "gpio5", "gpio18", "gpio19", "gpio21", "rx0", "tx0", "gpio22", "gpio23"], PIN_ROWS.esp32_bot),
+};
+
+const NODEMCU_PINS = {
+  ...buildRow(["5v", "gnd3", "gpio10", "gpio9", "gpio13", "gnd", "gpio12", "gpio14", "gpio27", "gpio26", "gpio25", "gpio33", "gpio32", "gpio35", "gpio34", "vn", "vp", "en", "a0"], PIN_ROWS.nodemcu_top),
+  ...buildRow(["clk", "sd0", "sd1", "gpio15", "gpio2", "gpio0", "gpio4", "gpio16", "gpio17", "gpio5", "gpio18", "gpio19", "gnd2", "gpio21", "rx0", "tx0", "gpio22", "gpio23", "3v3"], PIN_ROWS.nodemcu_bot),
+};
+
+const ESP32S3_PINS = {
+  ...buildRow(["gnd", "5v", "gpio14", "gpio13", "gpio12", "gpio11", "gpio10", "gpio9", "gpio46", "gpio3", "gpio8", "gpio18", "gpio17", "gpio16", "gpio15", "gpio7", "gpio6", "gpio5", "gpio4", "gnd3", "rst", "3v3_2"], PIN_ROWS.esp32s3_top),
+  ...buildRow(["gnd2", "a0", "gpio19", "gpio20", "gpio21", "gpio47", "gpio48", "gpio45", "gpio0", "gpio35", "gpio36", "gpio37", "gpio38", "gpio39", "gpio40", "gpio41", "gpio42", "gpio2", "gpio1", "rx0", "tx0", "3v3"], PIN_ROWS.esp32s3_bot),
+};
+
+const PICO_PINS = {
+  ...buildRow(["vbus", "vsys", "gnd3", "3v3_en", "3v3", "adc_vref", "gp28", "agnd", "gp27", "gp26", "run", "gp22", "gnd4", "gp21", "gp20", "gp19", "gp18", "gnd5", "gp17", "gp16"], PIN_ROWS.pico_top),
+  ...buildRow(["gp0", "gp1", "gnd", "gp2", "gp3", "gp4", "gp5", "gnd2", "gp6", "gp7", "gp8", "gp9", "gnd6", "gp10", "gp11", "gp12", "gp13", "gnd7", "gp14", "gp15"], PIN_ROWS.pico_bot),
+  gp25: [305, 608],
+};
+
+const LCD_XS = [169, 195, 221, 247, 273, 299, 325, 351, 377, 403, 429, 455, 481, 507, 533, 559];
+const LCD_PINS = {
+  gnd: [LCD_XS[0], 355],
+  vcc: [LCD_XS[1], 355],
+  vo: [LCD_XS[2], 355],
+  control: [LCD_XS[3], 355],
+  rw: [LCD_XS[4], 355],
+  en: [LCD_XS[5], 355],
+  d0: [LCD_XS[6], 355],
+  d1: [LCD_XS[7], 355],
+  d2: [LCD_XS[8], 355],
+  d3: [LCD_XS[9], 355],
+  data: [LCD_XS[10], 355],
+  d5: [LCD_XS[11], 355],
+  d6: [LCD_XS[12], 355],
+  d7: [LCD_XS[13], 355],
+  led_a: [LCD_XS[14], 355],
+  led_k: [LCD_XS[15], 355],
+};
+
+export const VISUAL_SPECS = {
+  "mcu.arduino_uno": {
+    image: "/components/arduino-uno.png",
+    file: "arduino-uno.png",
+    size: { width: 300, height: 300 },
+    pins: UNO_PINS,
+    boardType: "uno",
+    densePins: true,
+  },
+  "mcu.arduino_mega": {
+    image: "/components/arduino-mega-2560.png",
+    file: "arduino-mega-2560.png",
+    size: { width: 340, height: 340 },
+    pins: MEGA_PINS,
+    boardType: "mega",
+    densePins: true,
+  },
+  "mcu.arduino_nano": {
+    image: "/components/arduino-nano.png",
+    file: "arduino-nano.png",
+    size: { width: 280, height: 280 },
+    pins: NANO_PINS,
+    boardType: "nano",
+    densePins: true,
+  },
+  "mcu.esp32": {
+    image: "/components/esp32-devkit.png",
+    file: "esp32-devkit.png",
+    size: { width: 290, height: 290 },
+    pins: ESP32_PINS,
+    boardType: "esp32",
+    densePins: true,
+  },
+  "mcu.esp8266": {
+    image: "/components/esp32-nodemcu.png",
+    file: "esp32-nodemcu.png",
+    size: { width: 290, height: 290 },
+    pins: NODEMCU_PINS,
+    boardType: "nodemcu",
+    densePins: true,
+  },
+  "mcu.esp32_nodemcu": {
+    image: "/components/esp32-nodemcu.png",
+    file: "esp32-nodemcu.png",
+    size: { width: 290, height: 290 },
+    pins: NODEMCU_PINS,
+    boardType: "nodemcu",
+    densePins: true,
+  },
+  "mcu.esp32_s3": {
+    image: "/components/esp32-s3.png",
+    file: "esp32-s3.png",
+    size: { width: 300, height: 300 },
+    pins: ESP32S3_PINS,
+    boardType: "esp32s3",
+    densePins: true,
+  },
+  "mcu.raspberry_pi_pico": {
+    image: "/components/raspberry-pi-pico.png",
+    file: "raspberry-pi-pico.png",
+    size: { width: 300, height: 300 },
+    pins: PICO_PINS,
+    boardType: "pico",
+    densePins: true,
+  },
+  "passive.resistor": {
+    image: "/components/resistor.png",
+    file: "resistor.png",
+    size: { width: 150, height: 150 },
+    pins: { a: [105, 512], b: [918, 512] },
+  },
+  "passive.inductor": {
+    image: "/components/inductor.png",
+    file: "inductor.png",
+    size: { width: 150, height: 150 },
+    pins: { a: [105, 512], b: [918, 512] },
+  },
+  "passive.capacitor": {
+    image: "/components/electrolytic-capacitor.png",
+    file: "electrolytic-capacitor.png",
+    size: { width: 150, height: 150 },
+    pins: { a: [550, 918], b: [474, 795] },
+  },
+  "passive.ceramic_capacitor": {
+    image: "/components/ceramic-capacitor.png",
+    file: "ceramic-capacitor.png",
+    size: { width: 150, height: 150 },
+    pins: { a: [419, 918], b: [604, 918] },
+  },
+  "passive.potentiometer": {
+    image: "/components/potentiometer.png",
+    file: "potentiometer.png",
+    size: { width: 150, height: 150 },
+    pins: { a: [388, 918], wiper: [512, 918], b: [635, 918] },
+  },
+  "semiconductor.led": {
+    image: "/components/led.png",
+    file: "led.png",
+    size: { width: 150, height: 150 },
+    pins: { anode: [540, 918], cathode: [472, 835] },
+  },
+  "semiconductor.diode": {
+    image: "/components/diode.png",
+    file: "diode.png",
+    size: { width: 150, height: 150 },
+    pins: { anode: [105, 512], cathode: [918, 512] },
+  },
+  "semiconductor.zener_diode": {
+    image: "/components/diode.png",
+    file: "diode.png",
+    size: { width: 150, height: 150 },
+    pins: { anode: [105, 512], cathode: [918, 512] },
+  },
+  "semiconductor.bjt_npn": {
+    image: "/components/npn-transistor.png",
+    file: "npn-transistor.png",
+    size: { width: 150, height: 150 },
+    pins: { collector: [569, 918], base: [512, 918], emitter: [454, 918] },
+  },
+  "semiconductor.bjt_pnp": {
+    image: "/components/npn-transistor.png",
+    file: "npn-transistor.png",
+    size: { width: 150, height: 150 },
+    pins: { collector: [569, 918], base: [512, 918], emitter: [454, 918] },
+  },
+  "switch.push_button_no": {
+    image: "/components/pushbutton.png",
+    file: "pushbutton.png",
+    size: { width: 150, height: 150 },
+    pins: { a: [105, 340], b: [918, 340], a2: [105, 682], b2: [918, 682] },
+  },
+  "switch.slide": {
+    image: "/components/slide-switch.png",
+    file: "slide-switch.png",
+    size: { width: 150, height: 150 },
+    pins: { a: [319, 918], common: [512, 918], b: [704, 918] },
+  },
+  "switch.spst": {
+    image: "/components/slide-switch.png",
+    file: "slide-switch.png",
+    size: { width: 150, height: 150 },
+    pins: { a: [319, 918], common: [512, 918], b: [704, 918] },
+  },
+  "switch.spdt": {
+    image: "/components/slide-switch.png",
+    file: "slide-switch.png",
+    size: { width: 150, height: 150 },
+    pins: { a: [319, 918], common: [512, 918], b: [704, 918] },
+  },
+  "source.voltage_ideal": {
+    image: "/components/voltage-source.png",
+    file: "voltage-source.png",
+    size: { width: 170, height: 170 },
+    pins: { positive: [672, 508], negative: [832, 508] },
+  },
+  "source.current_ideal": {
+    image: "/components/current-source.png",
+    file: "current-source.png",
+    size: { width: 170, height: 170 },
+    pins: { positive: [672, 508], negative: [832, 508] },
+  },
+  "audio.buzzer": {
+    image: "/components/buzzer.png",
+    file: "buzzer.png",
+    size: { width: 150, height: 150 },
+    pins: { positive: [673, 918], negative: [350, 845] },
+  },
+  "actuator.dc_motor": {
+    image: "/components/dc-motor.png",
+    file: "dc-motor.png",
+    size: { width: 170, height: 170 },
+    pins: { positive: [105, 433], negative: [105, 590] },
+  },
+  "display.seven_segment": {
+    image: "/components/seven-segment.png",
+    file: "seven-segment.png",
+    size: { width: 150, height: 150 },
+    pins: {
+      dg: [329, 105], df: [420, 105], com_top: [512, 105], da: [603, 105], db: [694, 105],
+      de: [329, 918], dd: [420, 918], com: [512, 918], dc: [603, 918], dp: [694, 918],
+    },
+  },
+  "display.lcd_character": {
+    image: "/components/lcd-16x2.png",
+    file: "lcd-16x2.png",
+    size: { width: 260, height: 260 },
+    pins: LCD_PINS,
+  },
+  "ic.dip8": {
+    image: "/components/dip-ic.png",
+    file: "dip-ic.png",
+    size: { width: 150, height: 150 },
+    pins: {
+      p8: [174, 105], p7: [399, 105], p6: [624, 105], p5: [848, 105],
+      p1: [174, 918], p2: [399, 918], p3: [624, 918], p4: [848, 918],
+    },
+  },
+  "breadboard.perfboard": {
+    image: "/components/breadboard-perfboard.png",
+    file: "breadboard-perfboard.png",
+    size: { width: 320, height: 320 },
+    pins: {},
+  },
+};
+
+
+// === Mechanical, Robotics, Drivetrain & Perfboard Visual Specs ===
+const MECH_SPECS = {
+  "physical.perfboard": {
+    svgType: "perfboard",
+    size: { width: 320, height: 220 },
+    pins: {},
+  },
+  "mechanical.joint": {
+    svgType: "joint",
+    size: { width: 130, height: 110 },
+    pins: { a: [180, 512], b: [844, 512] },
+  },
+  "mechanical.revolute_joint": {
+    svgType: "revolute_joint",
+    size: { width: 140, height: 120 },
+    pins: { base: [160, 512], follower: [864, 512] },
+  },
+  "mechanical.prismatic_joint": {
+    svgType: "prismatic_joint",
+    size: { width: 160, height: 110 },
+    pins: { base: [120, 512], slider: [904, 512] },
+  },
+  "mechanical.link": {
+    svgType: "link",
+    size: { width: 160, height: 90 },
+    pins: { a: [140, 512], b: [884, 512] },
+  },
+  "robotics.robotic_arm": {
+    svgType: "robotic_arm",
+    size: { width: 200, height: 180 },
+    pins: {
+      base: [260, 860],
+      joint1_pwm: [140, 680],
+      joint2_pwm: [140, 520],
+      end_effector: [840, 260],
+    },
+  },
+  "robotics.wheel": {
+    svgType: "wheel",
+    size: { width: 140, height: 140 },
+    pins: { axle: [512, 512], ground: [512, 910] },
+  },
+  "robotics.differential_drive": {
+    svgType: "differential_drive",
+    size: { width: 180, height: 150 },
+    pins: { left_motor: [140, 512], right_motor: [884, 512], chassis: [512, 160] },
+  },
+  "robotics.chassis": {
+    svgType: "chassis",
+    size: { width: 190, height: 130 },
+    pins: { center: [512, 512], left: [512, 140], right: [512, 884] },
+  },
+  "mechanical.constraint": {
+    svgType: "constraint",
+    size: { width: 130, height: 110 },
+    pins: { a: [180, 512], b: [844, 512] },
+  },
+  "sensor.encoder": {
+    svgType: "encoder",
+    size: { width: 150, height: 140 },
+    pins: {
+      shaft: [140, 512],
+      vcc: [360, 900],
+      gnd: [470, 900],
+      out_a: [580, 900],
+      out_b: [690, 900],
+    },
+  },
+  "mechanical.motor_load_coupling": {
+    svgType: "coupling",
+    size: { width: 150, height: 100 },
+    pins: { motor_shaft: [120, 512], load_shaft: [904, 512] },
+  },
+  "mechanical.mass": {
+    svgType: "mass",
+    size: { width: 130, height: 120 },
+    pins: { mechanical: [140, 512] },
+  },
+  "mechanical.spring": {
+    svgType: "spring",
+    size: { width: 160, height: 95 },
+    pins: { a: [105, 512], b: [918, 512] },
+  },
+  "mechanical.damper": {
+    svgType: "damper",
+    size: { width: 160, height: 95 },
+    pins: { a: [105, 512], b: [918, 512] },
+  },
+  "mechanical.friction": {
+    svgType: "friction",
+    size: { width: 150, height: 110 },
+    pins: { a: [120, 512], b: [904, 512] },
+  },
+  "mechanical.gear": {
+    svgType: "gear",
+    size: { width: 140, height: 140 },
+    pins: { shaft: [512, 512], mesh: [900, 512] },
+  },
+  "mechanical.gear_train": {
+    svgType: "gear_train",
+    size: { width: 180, height: 130 },
+    pins: { input_shaft: [140, 512], output_shaft: [884, 512] },
+  },
+  "mechanical.rack_and_pinion": {
+    svgType: "rack_and_pinion",
+    size: { width: 180, height: 130 },
+    pins: { pinion: [512, 340], rack: [900, 740] },
+  },
+  "mechanical.pulley": {
+    svgType: "pulley",
+    size: { width: 135, height: 135 },
+    pins: { shaft: [512, 512], belt: [890, 512] },
+  },
+  "mechanical.belt": {
+    svgType: "belt",
+    size: { width: 180, height: 110 },
+    pins: { pulley_a: [200, 512], pulley_b: [824, 512] },
+  },
+  "mechanical.shaft": {
+    svgType: "shaft",
+    size: { width: 170, height: 90 },
+    pins: { end_a: [105, 512], end_b: [918, 512] },
+  },
+  "mechanical.flywheel": {
+    svgType: "flywheel",
+    size: { width: 145, height: 145 },
+    pins: { shaft: [512, 512] },
+  },
+  "mechanical.rotational_inertia": {
+    svgType: "rotational_inertia",
+    size: { width: 140, height: 140 },
+    pins: { shaft: [512, 512] },
+  },
+  "mechanical.load": {
+    svgType: "load",
+    size: { width: 140, height: 130 },
+    pins: { shaft: [140, 512] },
+  },
+};
+Object.assign(VISUAL_SPECS, MECH_SPECS);
+
+
+// === Integrated Circuits (DIP-6, DIP-8, DIP-14, DIP-16, TO-220) Visual Specs ===
+function buildDipSpec(chipLabel, bottomPins, topPins, width = 180, height = 126) {
+  const pins = {};
+  const bCount = bottomPins.length;
+  bottomPins.forEach((pid, idx) => {
+    const nx = bCount === 1 ? 500 : Math.round(140 + (idx * 720) / (bCount - 1));
+    pins[pid] = [nx, 915];
+  });
+  const tCount = topPins.length;
+  topPins.forEach((pid, idx) => {
+    // Top row runs right-to-left (standard JEDEC DIP pin numbering)
+    const nx = tCount === 1 ? 500 : Math.round(860 - (idx * 720) / (tCount - 1));
+    pins[pid] = [nx, 85];
+  });
+  return {
+    svgType: "dip_ic",
+    chipLabel,
+    pinCount: bCount + tCount,
+    size: { width, height },
+    pins,
+  };
+}
+
+function buildRegulatorSpec(chipLabel, pinIds) {
+  const pins = {};
+  pinIds.forEach((pid, idx) => {
+    const nx = Math.round(250 + idx * 250);
+    pins[pid] = [nx, 915];
+  });
+  return {
+    svgType: "regulator_ic",
+    chipLabel,
+    size: { width: 120, height: 135 },
+    pins,
+  };
+}
+
+const IC_CHIP_SPECS = {
+  "ic.ne555": buildDipSpec("NE555", ["gnd", "trig", "out", "reset"], ["ctrl", "thresh", "disch", "vcc"], 150, 122),
+  "ic.ne556": buildDipSpec("NE556", ["disch1", "thresh1", "ctrl1", "reset1", "out1", "trig1", "gnd"], ["trig2", "out2", "reset2", "ctrl2", "thresh2", "disch2", "vcc"], 210, 126),
+  "ic.lm358": buildDipSpec("LM358", ["out1", "in1_neg", "in1_pos", "gnd"], ["in2_pos", "in2_neg", "out2", "vcc"], 150, 122),
+  "ic.lm741": buildDipSpec("LM741", ["offset_n1", "in_neg", "in_pos", "v_neg"], ["offset_n2", "out", "v_pos", "nc"], 150, 122),
+  "ic.tl072": buildDipSpec("TL072", ["out1", "in1_neg", "in1_pos", "v_neg"], ["in2_pos", "in2_neg", "out2", "v_pos"], 150, 122),
+  "ic.lm393": buildDipSpec("LM393", ["out1", "in1_neg", "in1_pos", "gnd"], ["in2_pos", "in2_neg", "out2", "vcc"], 150, 122),
+  "ic.lm7805": buildRegulatorSpec("LM7805", ["vin", "gnd", "vout"]),
+  "ic.lm317": buildRegulatorSpec("LM317", ["adj", "vout", "vin"]),
+  "ic.ams1117_3v3": buildRegulatorSpec("AMS1117", ["gnd", "vout", "vin"]),
+  "ic.74hc00": buildDipSpec("74HC00", ["a1", "b1", "y1", "a2", "b2", "y2", "gnd"], ["y3", "a3", "b3", "y4", "a4", "b4", "vcc"], 210, 126),
+  "ic.74hc02": buildDipSpec("74HC02", ["y1", "a1", "b1", "y2", "a2", "b2", "gnd"], ["a3", "b3", "y3", "a4", "b4", "y4", "vcc"], 210, 126),
+  "ic.74hc04": buildDipSpec("74HC04", ["a1", "y1", "a2", "y2", "a3", "y3", "gnd"], ["y4", "a4", "y5", "a5", "y6", "a6", "vcc"], 210, 126),
+  "ic.74hc08": buildDipSpec("74HC08", ["a1", "b1", "y1", "a2", "b2", "y2", "gnd"], ["y3", "a3", "b3", "y4", "a4", "b4", "vcc"], 210, 126),
+  "ic.74hc32": buildDipSpec("74HC32", ["a1", "b1", "y1", "a2", "b2", "y2", "gnd"], ["y3", "a3", "b3", "y4", "a4", "b4", "vcc"], 210, 126),
+  "ic.74hc86": buildDipSpec("74HC86", ["a1", "b1", "y1", "a2", "b2", "y2", "gnd"], ["y3", "a3", "b3", "y4", "a4", "b4", "vcc"], 210, 126),
+  "ic.74hc595": buildDipSpec("74HC595", ["qb", "qc", "qd", "qe", "qf", "qg", "qh", "gnd"], ["qh_prime", "srclr", "srclk", "rclk", "oe", "ser", "qa", "vcc"], 236, 128),
+  "ic.cd4017": buildDipSpec("CD4017", ["q5", "q1", "q0", "q2", "q6", "q7", "q3", "gnd"], ["q8", "q4", "q9", "co", "en", "clk", "rst", "vcc"], 236, 128),
+  "ic.74hc138": buildDipSpec("74HC138", ["a", "b", "c", "g2a", "g2b", "g1", "y7", "gnd"], ["y6", "y5", "y4", "y3", "y2", "y1", "y0", "vcc"], 236, 128),
+  "ic.74ls47": buildDipSpec("74LS47", ["b", "c", "lt", "bi_rbo", "rbi", "d", "a", "gnd"], ["e", "d_seg", "c_seg", "b_seg", "a_seg", "g_seg", "f_seg", "vcc"], 236, 128),
+  "ic.cd4051": buildDipSpec("CD4051", ["ch4", "ch6", "com", "ch7", "ch5", "inh", "vee", "gnd"], ["c", "b", "a", "ch3", "ch0", "ch1", "ch2", "vcc"], 236, 128),
+  "ic.l293d": buildDipSpec("L293D", ["en1", "in1", "out1", "gnd1", "gnd2", "out2", "in2", "vcc2"], ["en2", "in3", "out3", "gnd3", "gnd4", "out4", "in4", "vcc1"], 236, 128),
+  "ic.uln2003": buildDipSpec("ULN2003", ["in1", "in2", "in3", "in4", "in5", "in6", "in7", "gnd"], ["com", "out7", "out6", "out5", "out4", "out3", "out2", "out1"], 236, 128),
+  "ic.a4988": buildDipSpec("A4988", ["en", "ms1", "ms2", "ms3", "rst", "slp", "step", "dir"], ["gnd_log", "vdd", "1b", "1a", "2a", "2b", "gnd_mot", "vmot"], 236, 132),
+  "ic.mcp3008": buildDipSpec("MCP3008", ["ch0", "ch1", "ch2", "ch3", "ch4", "ch5", "ch6", "ch7"], ["dgnd", "cs", "din", "dout", "clk", "agnd", "vref", "vdd"], 236, 128),
+  "ic.pcf8574": buildDipSpec("PCF8574", ["a0", "a1", "a2", "p0", "p1", "p2", "p3", "gnd"], ["p4", "p5", "p6", "p7", "int_pin", "scl", "sda", "vcc"], 236, 128),
+  "ic.ds1307": buildDipSpec("DS1307", ["x1", "x2", "vbat", "gnd"], ["sda", "scl", "sqw", "vcc"], 150, 122),
+  "ic.at24c256": buildDipSpec("AT24C256", ["a0", "a1", "a2", "gnd"], ["sda", "scl", "wp", "vcc"], 150, 122),
+  "ic.max232": buildDipSpec("MAX232", ["c1_pos", "v_pos", "c1_neg", "c2_pos", "c2_neg", "v_neg", "t2out", "r2in"], ["r2out", "t2in", "t1in", "r1out", "r1in", "t1out", "gnd", "vcc"], 236, 128),
+  "ic.4n35": buildDipSpec("4N35", ["anode", "cathode", "nc"], ["emitter", "collector", "base"], 130, 120),
+};
+Object.assign(VISUAL_SPECS, IC_CHIP_SPECS);
+
+export function getVisualSpec(modelId) {
+  if (!modelId) return null;
+  if (VISUAL_SPECS[modelId]) return VISUAL_SPECS[modelId];
+  const id = modelId.toLowerCase();
+  if (id.includes("mega")) return VISUAL_SPECS["mcu.arduino_mega"];
+  if (id.includes("nano")) return VISUAL_SPECS["mcu.arduino_nano"];
+  if (id.includes("esp32_s3")) return VISUAL_SPECS["mcu.esp32_s3"];
+  if (id.includes("esp8266") || id.includes("nodemcu")) return VISUAL_SPECS["mcu.esp8266"];
+  if (id.includes("pico")) return VISUAL_SPECS["mcu.raspberry_pi_pico"];
+  if (id.includes("esp32")) return VISUAL_SPECS["mcu.esp32"];
+  if (id.includes("arduino")) return VISUAL_SPECS["mcu.arduino_uno"];
+  if (id.includes("ceramic")) return VISUAL_SPECS["passive.ceramic_capacitor"];
+  if (id.includes("capacitor")) return VISUAL_SPECS["passive.capacitor"];
+  if (id.includes("resistor")) return VISUAL_SPECS["passive.resistor"];
+  if (id.includes("inductor")) return VISUAL_SPECS["passive.inductor"];
+  if (id.includes("potentiometer")) return VISUAL_SPECS["passive.potentiometer"];
+  if (id.includes("led")) return VISUAL_SPECS["semiconductor.led"];
+  if (id.includes("diode")) return VISUAL_SPECS["semiconductor.diode"];
+  if (id.includes("bjt")) return VISUAL_SPECS["semiconductor.bjt_npn"];
+  if (id.includes("push")) return VISUAL_SPECS["switch.push_button_no"];
+  if (id.includes("slide") || id.includes("switch")) return VISUAL_SPECS["switch.slide"];
+  if (id.includes("voltage")) return VISUAL_SPECS["source.voltage_ideal"];
+  if (id.includes("current")) return VISUAL_SPECS["source.current_ideal"];
+  if (id.includes("buzzer")) return VISUAL_SPECS["audio.buzzer"];
+  if (id.includes("dc_motor")) return VISUAL_SPECS["actuator.dc_motor"];
+  if (id.includes("seven") || id.includes("7seg")) return VISUAL_SPECS["display.seven_segment"];
+  if (id.includes("lcd")) return VISUAL_SPECS["display.lcd_character"];
+  if (id.includes("dip") || id.includes("555") || id.includes("opamp")) return VISUAL_SPECS["ic.dip8"];
+  return null;
+}
+
+// Resolve physical pin aliases back to backend-supported simulation ports
+export function resolveBackendPortId(modelId, portId, modelPorts = []) {
+  const pid = (portId || "").toLowerCase();
+  const valid = new Set((modelPorts || []).map((p) => p.id.toLowerCase()));
+  if (valid.size === 0 || valid.has(pid)) return portId;
+
+  if (pid === "a2" && valid.has("a")) return "a";
+  if (pid === "b2" && valid.has("b")) return "b";
+  if (pid === "common" && !valid.has("common") && valid.has("a")) return "a";
+  if (pid.startsWith("gnd") || pid === "agnd") return valid.has("gnd") ? "gnd" : portId;
+  if (pid === "vbus" || pid === "vsys" || pid === "vin" || pid === "ioref" || pid === "vcc" || pid === "led_a") {
+    if (valid.has("5v")) return "5v";
+    if (valid.has("3v3")) return "3v3";
+    if (valid.has("vcc")) return "vcc";
+  }
+  if (pid.startsWith("3v3") && valid.has("3v3")) return "3v3";
+  if ((pid === "d0" || pid === "rx0" || pid === "rx2") && valid.has("d2")) return "d2";
+  if ((pid === "d1" || pid === "tx0" || pid === "tx2") && valid.has("d3")) return "d3";
+  if (pid === "sda" && valid.has("a4")) return "a4";
+  if (pid === "scl" && valid.has("a5")) return "a5";
+  if ((pid === "a6" || pid === "a7") && valid.has("a5")) return "a5";
+  if (pid === "com" || pid === "com_top" || pid === "dp") return valid.has("da") ? "da" : portId;
+  if (pid.startsWith("d") && valid.has("data")) return "data";
+  if ((pid === "rs" || pid === "rw" || pid === "en" || pid === "vo") && valid.has("control")) return "control";
+  if (pid === "led_k" && valid.has("gnd")) return "gnd";
+  return portId;
+}
+
+// Return ALL physical pins for every component (so every MCU pin and all 3 switch legs appear)
+export function getMergedComponentPorts(component, model = null) {
+  const spec = getVisualSpec(component?.model_id);
+  const basePorts =
+    component?.ports && component.ports.length > 0
+      ? component.ports
+      : model?.ports && model.ports.length > 0
+      ? model.ports
+      : [];
+
+  if (!spec || !spec.pins) return basePorts;
+
+  const seen = new Set();
+  const merged = [];
+
+  for (const pinKey of Object.keys(spec.pins)) {
+    const key = pinKey.toLowerCase();
+    seen.add(key);
+    const existing = basePorts.find((p) => (p.id || "").toLowerCase() === key);
+    merged.push(
+      existing || {
+        id: pinKey,
+        name: pinKey.toUpperCase(),
+        domain: "electrical",
+        interface: "terminal",
+        direction: "bidirectional",
+      }
+    );
+  }
+
+  for (const p of basePorts) {
+    const key = (p.id || "").toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(p);
+    }
+  }
+
+  return merged;
+}
+
+export function getVisualHitbox(modelId, fallbackSize) {
+  const spec = getVisualSpec(modelId);
+  if (!spec) {
+    return { x: -4, y: -4, width: fallbackSize.width + 8, height: fallbackSize.height + 8 };
+  }
+  const { width, height } = spec.size;
+  const b = BBOXES[spec.file];
+  if (!b) return { x: 0, y: 0, width, height };
+  const pad = 3;
+  const x = Math.max(0, (b[0] / 1024) * width - pad);
+  const y = Math.max(0, (b[1] / 1024) * height - pad);
+  const maxW = Math.min(width, (b[2] / 1024) * width + pad);
+  const maxH = Math.min(height, (b[3] / 1024) * height + pad);
+  return {
+    x,
+    y,
+    width: Math.max(20, maxW - x),
+    height: Math.max(20, maxH - y),
+  };
+}
+
+export function getVisualTerminalPositions(component, model = null) {
+  const spec = getVisualSpec(component?.model_id);
+  if (!spec) return null;
+  const ports = getMergedComponentPorts(component, model);
+  const { width, height } = spec.size;
+  const pinList = Object.values(spec.pins || {});
+  return ports.map((port, idx) => {
+    const key = (port.id || "").toLowerCase();
+    const raw = spec.pins?.[key] || pinList[idx] || [512, 512];
+    return {
+      x: (raw[0] / 1024) * width,
+      y: (raw[1] / 1024) * height,
+    };
+  });
+}
+
+export function TinkercadComponentSprite({
+  component,
+  active,
+  simState,
+  mcuTelemetry,
+  isSimulating,
+  onInteractiveAction,
+}) {
+  const spec = getVisualSpec(component?.model_id);
+  if (!spec) return null;
+
+  const { width, height } = spec.size;
+  const id = (component.model_id || "").toLowerCase();
+  if (spec.svgType) {
+    const rpm = Number(simState?.rpm ?? 0);
+    const spinDur = Math.abs(rpm) > 1 ? `${Math.max(0.15, 60 / Math.max(40, Math.abs(rpm)))}s` : null;
+    const t1 = Number(simState?.theta1_deg ?? component?.parameters?.theta1_deg ?? 35);
+    const t2 = Number(simState?.theta2_deg ?? component?.parameters?.theta2_deg ?? 45);
+    const st = spec.svgType;
+
+    return (
+      <g className="photo-component" style={{ pointerEvents: "none" }}>
+        {st === "perfboard" && (
+          <g>
+            <rect x="4" y="4" width={width - 8} height={height - 8} rx="10" fill="#1e3a2f" stroke="#4ade80" strokeWidth="1.5" />
+            <rect x="14" y="14" width={width - 28} height={height - 28} rx="6" fill="#162c24" stroke="#2d5a47" strokeWidth="1" />
+            {[22, width - 22].map((cx) =>
+              [22, height - 22].map((cy) => (
+                <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r="5" fill="#0f172a" stroke="#d97706" strokeWidth="2" />
+              ))
+            )}
+            {Array.from({ length: 14 }).map((_, r) =>
+              Array.from({ length: 24 }).map((__, c) => (
+                <circle
+                  key={`${r}-${c}`}
+                  cx={32 + c * 11.2}
+                  cy={32 + r * 11.2}
+                  r="2.4"
+                  fill="#0b1320"
+                  stroke="#d97706"
+                  strokeWidth="1.3"
+                />
+              ))
+            )}
+            <text x={width / 2} y="13" textAnchor="middle" fill="#86efac" fontSize="8.5" fontFamily="monospace" fontWeight="bold">
+              SOLDERABLE PERFBOARD (30×20)
+            </text>
+          </g>
+        )}
+
+        {(st === "gear" || st === "gear_train" || st === "flywheel" || st === "rotational_inertia" || st === "pulley" || st === "wheel") && (
+          <g>
+            <rect x="8" y="8" width={width - 16} height={height - 16} rx="12" fill="rgba(15, 23, 42, 0.72)" stroke="#334155" strokeWidth="1.4" />
+            <g>
+              {spinDur && (
+                <animateTransform
+                  attributeName="transform"
+                  type="rotate"
+                  from={`0 ${width / 2} ${height / 2}`}
+                  to={`${rpm >= 0 ? 360 : -360} ${width / 2} ${height / 2}`}
+                  dur={spinDur}
+                  repeatCount="indefinite"
+                />
+              )}
+              <circle
+                cx={width / 2}
+                cy={height / 2}
+                r={Math.min(width, height) * 0.34}
+                fill={st === "wheel" ? "#1e293b" : "#334155"}
+                stroke={st === "wheel" ? "#0f172a" : st === "flywheel" ? "#f59e0b" : "#94a3b8"}
+                strokeWidth={st === "wheel" ? "10" : st === "flywheel" ? "7" : "4"}
+                strokeDasharray={st === "gear" || st === "gear_train" ? "7 4" : "none"}
+              />
+              <line x1={width * 0.25} y1={height / 2} x2={width * 0.75} y2={height / 2} stroke="#cbd5e1" strokeWidth="2.5" />
+              <line x1={width / 2} y1={height * 0.25} x2={width / 2} y2={height * 0.75} stroke="#cbd5e1" strokeWidth="2.5" />
+              <circle cx={width / 2} cy={height / 2} r="9" fill="#0f172a" stroke="#38bdf8" strokeWidth="2" />
+            </g>
+            <text x={width / 2} y="20" textAnchor="middle" fill="#cbd5e1" fontSize="9" fontFamily="monospace" fontWeight="bold">
+              {st.replace("_", " ").toUpperCase()}
+            </text>
+            {Math.abs(rpm) > 0.5 && (
+              <text x={width / 2} y={height - 12} textAnchor="middle" fill="#38bdf8" fontSize="9" fontFamily="monospace">
+                {`${Math.round(rpm)} RPM`}
+              </text>
+            )}
+          </g>
+        )}
+
+        {st === "robotic_arm" && (() => {
+          const bx = 52;
+          const by = height - 28;
+          const r1 = (-t1 * Math.PI) / 180;
+          const jx = bx + Math.cos(r1) * 62;
+          const jy = by + Math.sin(r1) * 62;
+          const r2 = (-(t1 + t2) * Math.PI) / 180;
+          const ex = jx + Math.cos(r2) * 52;
+          const ey = jy + Math.sin(r2) * 52;
+          return (
+            <g>
+              <rect x="24" y={by - 6} width="56" height="18" rx="4" fill="#334155" stroke="#64748b" strokeWidth="1.5" />
+              <line x1={bx} y1={by} x2={jx} y2={jy} stroke="#38bdf8" strokeWidth="9" strokeLinecap="round" />
+              <line x1={jx} y1={jy} x2={ex} y2={ey} stroke="#f59e0b" strokeWidth="7" strokeLinecap="round" />
+              <circle cx={bx} cy={by} r="8" fill="#0f172a" stroke="#38bdf8" strokeWidth="2.5" />
+              <circle cx={jx} cy={jy} r="7" fill="#0f172a" stroke="#f59e0b" strokeWidth="2.5" />
+              <circle cx={ex} cy={ey} r="5" fill="#22c55e" stroke="#f8fafc" strokeWidth="1.5" />
+              <text x={width / 2} y="16" textAnchor="middle" fill="#e2e8f0" fontSize="9" fontFamily="monospace" fontWeight="bold">
+                {`2-DOF ARM (${Math.round(t1)}°, ${Math.round(t2)}°)`}
+              </text>
+            </g>
+          );
+        })()}
+
+        {st === "spring" && (
+          <g>
+            <line x1="16" y1={height / 2} x2="36" y2={height / 2} stroke="#94a3b8" strokeWidth="3" />
+            <polyline
+              points={`36,${height / 2} 46,${height * 0.24} 60,${height * 0.76} 74,${height * 0.24} 88,${height * 0.76} 102,${height * 0.24} 116,${height * 0.76} 124,${height / 2}`}
+              fill="none"
+              stroke="#38bdf8"
+              strokeWidth="3"
+              strokeLinejoin="round"
+            />
+            <line x1="124" y1={height / 2} x2={width - 16} y2={height / 2} stroke="#94a3b8" strokeWidth="3" />
+            <text x={width / 2} y="16" textAnchor="middle" fill="#cbd5e1" fontSize="9" fontFamily="monospace">SPRING</text>
+          </g>
+        )}
+
+        {st === "damper" && (
+          <g>
+            <line x1="16" y1={height / 2} x2="54" y2={height / 2} stroke="#94a3b8" strokeWidth="3" />
+            <rect x="54" y={height * 0.28} width="54" height={height * 0.44} rx="4" fill="#1e293b" stroke="#f59e0b" strokeWidth="2" />
+            <line x1="84" y1={height * 0.34} x2="84" y2={height * 0.66} stroke="#38bdf8" strokeWidth="4" />
+            <line x1="84" y1={height / 2} x2={width - 16} y2={height / 2} stroke="#94a3b8" strokeWidth="3" />
+            <text x={width / 2} y="16" textAnchor="middle" fill="#cbd5e1" fontSize="9" fontFamily="monospace">DAMPER</text>
+          </g>
+        )}
+
+                {st === "dip_ic" && (() => {
+          const pinEntries = Object.entries(spec.pins || {});
+          const bodyTop = 22;
+          const bodyH = height - 44;
+          return (
+            <g>
+              {pinEntries.map(([pid, [nx, ny]]) => {
+                const px = (nx / 1000) * width;
+                const isTop = ny < 500;
+                return (
+                  <rect
+                    key={pid}
+                    x={px - 4}
+                    y={isTop ? 6 : height - 24}
+                    width="8"
+                    height="18"
+                    rx="1.5"
+                    fill="#cbd5e1"
+                    stroke="#64748b"
+                    strokeWidth="0.8"
+                  />
+                );
+              })}
+              <rect
+                x="10"
+                y={bodyTop}
+                width={width - 20}
+                height={bodyH}
+                rx="6"
+                fill={spec.chipLabel === "A4988" ? "#7f1d1d" : "#181c24"}
+                stroke={simState?.active ? "#38bdf8" : "#475569"}
+                strokeWidth="1.8"
+              />
+              <path
+                d={`M 10 ${height / 2 - 9} A 9 9 0 0 1 10 ${height / 2 + 9}`}
+                fill="#0b0f17"
+                stroke="#475569"
+                strokeWidth="1.2"
+              />
+              <circle cx="24" cy={bodyTop + bodyH - 12} r="3.2" fill="#64748b" />
+              <text
+                x={width / 2 + 4}
+                y={height / 2 - 2}
+                textAnchor="middle"
+                fill="#f1f5f9"
+                fontSize="12"
+                fontFamily="monospace"
+                fontWeight="bold"
+                letterSpacing="0.06em"
+              >
+                {spec.chipLabel}
+              </text>
+              <text
+                x={width / 2 + 4}
+                y={height / 2 + 12}
+                textAnchor="middle"
+                fill={simState?.active ? "#4ade80" : "#94a3b8"}
+                fontSize="8"
+                fontFamily="monospace"
+              >
+                {simState?.active ? "ACTIVE" : `${spec.pinCount}-PIN DIP`}
+              </text>
+            </g>
+          );
+        })()}
+
+        {st === "regulator_ic" && (
+          <g>
+            {[250, 500, 750].map((nx) => {
+              const px = (nx / 1000) * width;
+              return (
+                <rect
+                  key={nx}
+                  x={px - 3.5}
+                  y={height - 36}
+                  width="7"
+                  height="30"
+                  rx="1"
+                  fill="#cbd5e1"
+                  stroke="#64748b"
+                  strokeWidth="0.8"
+                />
+              );
+            })}
+            <rect x="20" y="8" width={width - 40} height="28" rx="4" fill="#94a3b8" stroke="#cbd5e1" strokeWidth="1.2" />
+            <circle cx={width / 2} cy="21" r="6.5" fill="#0f172a" stroke="#475569" strokeWidth="1.2" />
+            <rect
+              x="16"
+              y="32"
+              width={width - 32}
+              height="68"
+              rx="4"
+              fill="#181c24"
+              stroke={simState?.active ? "#4ade80" : "#475569"}
+              strokeWidth="1.8"
+            />
+            <text x={width / 2} y="62" textAnchor="middle" fill="#f8fafc" fontSize="11.5" fontFamily="monospace" fontWeight="bold">
+              {spec.chipLabel}
+            </text>
+            <text x={width / 2} y="78" textAnchor="middle" fill="#38bdf8" fontSize="8.5" fontFamily="monospace">
+              {simState?.vout != null ? `${simState.vout}V OUT` : "REGULATOR"}
+            </text>
+          </g>
+        )}
+
+        {!["dip_ic", "regulator_ic", "perfboard", "gear", "gear_train", "flywheel", "rotational_inertia", "pulley", "wheel", "robotic_arm", "spring", "damper"].includes(st) && (
+          <g>
+            <rect
+              x="12"
+              y="14"
+              width={width - 24}
+              height={height - 28}
+              rx="10"
+              fill="#1e293b"
+              stroke={simState?.active ? "#38bdf8" : "#64748b"}
+              strokeWidth="2"
+            />
+            <line x1="22" y1={height / 2} x2={width - 22} y2={height / 2} stroke="#475569" strokeWidth="4" strokeLinecap="round" />
+            <circle cx={width / 2} cy={height / 2} r="14" fill="#0f172a" stroke="#38bdf8" strokeWidth="2" />
+            <text x={width / 2} y="30" textAnchor="middle" fill="#e2e8f0" fontSize="9" fontFamily="monospace" fontWeight="bold">
+              {st.replace(/_/g, " ").toUpperCase()}
+            </text>
+            {Math.abs(rpm) > 0.5 && (
+              <text x={width / 2} y={height - 20} textAnchor="middle" fill="#4ade80" fontSize="8.5" fontFamily="monospace">
+                {`${Math.round(rpm)} RPM`}
+              </text>
+            )}
+          </g>
+        )}
+      </g>
+    );
+  }
+
+
+  const pressed = Boolean(
+    component?.initial_state?.pressed ??
+    component?.parameters?.pressed ??
+    component?.parameters?.closed ??
+    false
+  );
+  const switchClosed = Boolean(
+    component?.parameters?.closed ??
+    component?.initial_state?.closed ??
+    (Number(component?.parameters?.position ?? 0) > 0.5)
+  );
+  const wiper = Number(
+    component?.parameters?.wiper ??
+    component?.parameters?.position ??
+    0.5
+  );
+
+  const ledBrightness = simState?.brightness ?? (simState?.on ? 0.95 : 0);
+  const motorSpeed = simState?.rpm ?? simState?.speed ?? (simState?.active ? 1800 : 0);
+  const motorDir = simState?.direction || (motorSpeed < 0 ? "CCW" : "CW");
+  const buzzerActive = Boolean(
+    simState?.active ||
+    simState?.buzzing ||
+    (simState?.voltage && Math.abs(simState.voltage) > 1.2)
+  );
+
+  const pinStates = mcuTelemetry?.pin_states || {};
+  const d13High = pinStates?.d13?.logic === "HIGH" || (pinStates?.d13?.duty_pct || 0) > 10;
+  const gpio2High =
+    pinStates?.gpio2?.logic === "HIGH" ||
+    pinStates?.d2?.logic === "HIGH" ||
+    (pinStates?.gpio2?.duty_pct || 0) > 10;
+  const gp25High = pinStates?.gp25?.logic === "HIGH" || pinStates?.gpio25?.logic === "HIGH";
+  const hasSerial = Boolean(mcuTelemetry?.serial_output && mcuTelemetry.serial_output.length > 0);
+  const mcuPowered = Boolean(isSimulating || mcuTelemetry);
+
+  const handleTap = (e) => {
+    e.stopPropagation();
+    if (onInteractiveAction) onInteractiveAction(component);
+  };
+
+  return (
+    <g className="photo-component" style={{ pointerEvents: "none" }}>
+      <defs>
+        <radialGradient id={`led-glow-${component.id}`} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#ff4d4d" stopOpacity={Math.min(1, ledBrightness)} />
+          <stop offset="55%" stopColor="#ff1a1a" stopOpacity={Math.min(0.75, ledBrightness * 0.75)} />
+          <stop offset="100%" stopColor="#ff0000" stopOpacity="0" />
+        </radialGradient>
+        <filter id={`neon-${component.id}`} x="-40%" y="-40%" width="180%" height="180%">
+          <feGaussianBlur stdDeviation="3" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>
+
+      <image
+        href={spec.image}
+        x="0"
+        y="0"
+        width={width}
+        height={height}
+        preserveAspectRatio="xMidYMid meet"
+        className="component-photo-image"
+        style={{ pointerEvents: "none" }}
+      />
+
+      {/* Pushbutton tactile click feedback */}
+      {id.includes("push") && (
+        <g
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={handleTap}
+          style={{ cursor: "pointer", pointerEvents: "all" }}
+        >
+          <circle
+            cx={width * 0.5}
+            cy={height * 0.5}
+            r={width * 0.20}
+            fill={pressed ? "rgba(56, 189, 248, 0.35)" : "transparent"}
+            stroke={pressed ? "#38bdf8" : "rgba(148, 163, 184, 0.25)"}
+            strokeWidth={pressed ? "2.5" : "1"}
+          />
+          <text
+            x={width * 0.5}
+            y={height * 0.22}
+            textAnchor="middle"
+            fill={pressed ? "#38bdf8" : "#94a3b8"}
+            fontSize="9"
+            fontFamily="monospace"
+            style={{ pointerEvents: "none" }}
+          >
+            {pressed ? "PRESSED (CLOSED)" : "TAP TO PRESS"}
+          </text>
+        </g>
+      )}
+
+      {/* Slide switch interactive knob toggle */}
+      {(id.includes("slide") || id.includes("switch")) && !id.includes("push") && (
+        <g
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={handleTap}
+          style={{ cursor: "pointer", pointerEvents: "all" }}
+        >
+          <rect x={width * 0.14} y={height * 0.10} width={width * 0.72} height={height * 0.45} fill="transparent" />
+          <rect
+            x={switchClosed ? width * 0.50 : width * 0.25}
+            y={height * 0.10}
+            width={width * 0.24}
+            height={height * 0.17}
+            rx="3"
+            fill={switchClosed ? "#22c55e" : "#94a3b8"}
+            stroke="#f8fafc"
+            strokeWidth="1.2"
+          />
+          <text
+            x={width * 0.5}
+            y={height * 0.06}
+            textAnchor="middle"
+            fill={switchClosed ? "#4ade80" : "#94a3b8"}
+            fontSize="9"
+            fontFamily="monospace"
+            style={{ pointerEvents: "none" }}
+          >
+            {switchClosed ? "B-COM (ON)" : "A-COM (OFF)"}
+          </text>
+        </g>
+      )}
+
+      {/* Potentiometer interactive knob rotation */}
+      {id.includes("potentiometer") && (
+        <g
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={handleTap}
+          style={{ cursor: "pointer", pointerEvents: "all" }}
+        >
+          <circle cx={width * 0.5} cy={height * 0.20} r={width * 0.18} fill="transparent" />
+          {(() => {
+            const deg = -135 + wiper * 270;
+            const rad = ((deg - 90) * Math.PI) / 180;
+            const cx = width * 0.5;
+            const cy = height * 0.18;
+            return (
+              <line
+                x1={cx}
+                y1={cy}
+                x2={cx + Math.cos(rad) * (width * 0.14)}
+                y2={cy + Math.sin(rad) * (height * 0.08)}
+                stroke="#38bdf8"
+                strokeWidth="3"
+                strokeLinecap="round"
+              />
+            );
+          })()}
+          <text
+            x={width * 0.5}
+            y={height * 0.07}
+            textAnchor="middle"
+            fill="#7dd3fc"
+            fontSize="9.5"
+            fontFamily="monospace"
+            style={{ pointerEvents: "none" }}
+          >
+            {`${Math.round(wiper * 100)}% (TAP)`}
+          </text>
+        </g>
+      )}
+
+      {/* LED Live Glow Overlay */}
+      {id.includes("led") && ledBrightness > 0.05 && (
+        <g pointerEvents="none">
+          <circle cx={width * 0.494} cy={height * 0.21} r={width * 0.34} fill={`url(#led-glow-${component.id})`} />
+          <ellipse
+            cx={width * 0.494}
+            cy={height * 0.22}
+            rx={width * 0.12}
+            ry={height * 0.09}
+            fill="#ff6b6b"
+            opacity={Math.min(0.95, ledBrightness)}
+            filter={`url(#neon-${component.id})`}
+          />
+        </g>
+      )}
+
+      {/* 7-Segment Display Live Segments */}
+      {spec.image.includes("seven-segment") && (
+        <g pointerEvents="none" filter={`url(#neon-${component.id})`}>
+          {[
+            { key: "a", x1: 0.43, y1: 0.27, x2: 0.61, y2: 0.27 },
+            { key: "b", x1: 0.63, y1: 0.29, x2: 0.60, y2: 0.48 },
+            { key: "c", x1: 0.59, y1: 0.52, x2: 0.56, y2: 0.71 },
+            { key: "d", x1: 0.37, y1: 0.73, x2: 0.54, y2: 0.73 },
+            { key: "e", x1: 0.38, y1: 0.52, x2: 0.35, y2: 0.71 },
+            { key: "f", x1: 0.42, y1: 0.29, x2: 0.39, y2: 0.48 },
+            { key: "g", x1: 0.40, y1: 0.50, x2: 0.57, y2: 0.50 },
+          ].map((seg) => {
+            const on = Boolean(simState?.segments?.[seg.key] || simState?.segments?.[`d${seg.key}`] || simState?.[seg.key]);
+            if (!on) return null;
+            return (
+              <line
+                key={seg.key}
+                x1={width * seg.x1}
+                y1={height * seg.y1}
+                x2={width * seg.x2}
+                y2={height * seg.y2}
+                stroke="#ff2a2a"
+                strokeWidth="5"
+                strokeLinecap="round"
+              />
+            );
+          })}
+          {Boolean(simState?.segments?.dp || simState?.dp) && (
+            <circle cx={width * 0.645} cy={height * 0.735} r="4" fill="#ff2a2a" />
+          )}
+        </g>
+      )}
+
+      {/* 16x2 LCD Live Backlight & Text */}
+      {spec.image.includes("lcd-16x2") && (
+        <g pointerEvents="none">
+          <rect
+            x={width * 0.18}
+            y={height * 0.435}
+            width={width * 0.64}
+            height={height * 0.13}
+            fill={mcuPowered || simState?.backlight ? "rgba(37, 99, 235, 0.35)" : "transparent"}
+          />
+          {(simState?.lines || mcuTelemetry?.virtual_displays?.lcd?.lines) && (
+            <g fontFamily="monospace" fontSize="9.5" fill="#e0f2fe" fontWeight="bold">
+              <text x={width * 0.21} y={height * 0.49}>
+                {(simState?.lines?.[0] || mcuTelemetry?.virtual_displays?.lcd?.lines?.[0] || "").slice(0, 16)}
+              </text>
+              <text x={width * 0.21} y={height * 0.55}>
+                {(simState?.lines?.[1] || mcuTelemetry?.virtual_displays?.lcd?.lines?.[1] || "").slice(0, 16)}
+              </text>
+            </g>
+          )}
+        </g>
+      )}
+
+      {/* DC Motor Spinning Shaft & Live RPM */}
+      {spec.image.includes("dc-motor") && Math.abs(motorSpeed) > 1 && (
+        <g pointerEvents="none">
+          <circle
+            cx={width * 0.90}
+            cy={height * 0.50}
+            r="11"
+            fill="rgba(56, 189, 248, 0.18)"
+            stroke="#38bdf8"
+            strokeWidth="2"
+            strokeDasharray="6 4"
+          >
+            <animateTransform
+              attributeName="transform"
+              type="rotate"
+              from={motorDir === "CCW" ? `360 ${width * 0.90} ${height * 0.50}` : `0 ${width * 0.90} ${height * 0.50}`}
+              to={motorDir === "CCW" ? `0 ${width * 0.90} ${height * 0.50}` : `360 ${width * 0.90} ${height * 0.50}`}
+              dur={`${Math.max(0.12, 60 / Math.max(60, Math.abs(motorSpeed)))}s`}
+              repeatCount="indefinite"
+            />
+          </circle>
+          <text x={width * 0.55} y={height * 0.26} textAnchor="middle" fill="#7dd3fc" fontSize="9.5" fontFamily="monospace">
+            {`${Math.round(Math.abs(motorSpeed))} RPM (${motorDir})`}
+          </text>
+        </g>
+      )}
+
+      {/* Piezo Buzzer Acoustic Waves */}
+      {spec.image.includes("buzzer") && buzzerActive && (
+        <g pointerEvents="none" stroke="#38bdf8" fill="none" strokeWidth="1.6">
+          <circle cx={width * 0.50} cy={height * 0.24} r="10" opacity="0.9" />
+          <circle cx={width * 0.50} cy={height * 0.24} r="17" opacity="0.6" strokeDasharray="4 3" />
+          <circle cx={width * 0.50} cy={height * 0.24} r="24" opacity="0.35" strokeDasharray="3 4" />
+        </g>
+      )}
+
+      {/* Microcontroller Onboard LEDs Driven by Firmware */}
+      {spec.boardType === "uno" && mcuPowered && (
+        <g pointerEvents="none" filter={`url(#neon-${component.id})`}>
+          <rect x={width * 0.733} y={height * 0.345} width="8" height="5" rx="1.5" fill="#22c55e" />
+          {d13High && <rect x={width * 0.585} y={height * 0.292} width="8" height="5" rx="1.5" fill="#fb923c" />}
+          {hasSerial && (
+            <>
+              <rect x={width * 0.458} y={height * 0.402} width="7" height="4" rx="1" fill="#facc15" />
+              <rect x={width * 0.458} y={height * 0.427} width="7" height="4" rx="1" fill="#facc15" />
+            </>
+          )}
+        </g>
+      )}
+
+      {spec.boardType === "mega" && mcuPowered && (
+        <g pointerEvents="none" filter={`url(#neon-${component.id})`}>
+          <rect x={width * 0.539} y={height * 0.391} width="7" height="4" rx="1" fill="#22c55e" />
+          {d13High && <rect x={width * 0.436} y={height * 0.355} width="7" height="4" rx="1" fill="#fb923c" />}
+          {hasSerial && <rect x={width * 0.347} y={height * 0.448} width="7" height="4" rx="1" fill="#facc15" />}
+        </g>
+      )}
+
+      {spec.boardType === "nano" && mcuPowered && (
+        <g pointerEvents="none" filter={`url(#neon-${component.id})`}>
+          <rect x={width * 0.530} y={height * 0.402} width="8" height="5" rx="1" fill="#ef4444" />
+          {d13High && <rect x={width * 0.568} y={height * 0.402} width="8" height="5" rx="1" fill="#fb923c" />}
+          {hasSerial && <rect x={width * 0.605} y={height * 0.402} width="8" height="5" rx="1" fill="#facc15" />}
+        </g>
+      )}
+
+      {(spec.boardType === "esp32" || spec.boardType === "nodemcu") && mcuPowered && (
+        <g pointerEvents="none" filter={`url(#neon-${component.id})`}>
+          <rect
+            x={spec.boardType === "esp32" ? width * 0.468 : width * 0.445}
+            y={spec.boardType === "esp32" ? height * 0.568 : height * 0.542}
+            width="9"
+            height="5"
+            rx="1.5"
+            fill="#ef4444"
+          />
+          {gpio2High && (
+            <rect
+              x={spec.boardType === "esp32" ? width * 0.468 : width * 0.445}
+              y={spec.boardType === "esp32" ? height * 0.414 : height * 0.440}
+              width="9"
+              height="5"
+              rx="1.5"
+              fill="#38bdf8"
+            />
+          )}
+        </g>
+      )}
+
+      {spec.boardType === "esp32s3" && mcuPowered && (
+        <g pointerEvents="none" filter={`url(#neon-${component.id})`}>
+          <rect x={width * 0.375} y={height * 0.589} width="7" height="4" rx="1" fill="#ef4444" />
+          {(pinStates?.gpio48?.logic === "HIGH" || pinStates?.gpio38?.logic === "HIGH" || d13High) && (
+            <rect x={width * 0.419} y={height * 0.538} width="14" height="14" rx="2" fill="#a855f7" />
+          )}
+        </g>
+      )}
+
+      {spec.boardType === "pico" && mcuPowered && gp25High && (
+        <g pointerEvents="none" filter={`url(#neon-${component.id})`}>
+          <rect x={width * 0.286} y={height * 0.592} width="11" height="6" rx="1.5" fill="#22c55e" />
+        </g>
+      )}
+    </g>
+  );
+}
