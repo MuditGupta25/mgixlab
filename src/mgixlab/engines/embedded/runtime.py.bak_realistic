@@ -1,0 +1,1246 @@
+import time
+import bisect
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from mgixlab.engines.embedded.cpp_interpreter import execute_cpp_firmware
+from mgixlab.engines.embedded.mpy_interpreter import execute_mpy_firmware
+
+
+@dataclass
+class PinDrive:
+    pin_id: str
+    mode: str  # "dc", "pwm", "pwl", "input", "input_pullup"
+    v_low: float = 0.0
+    v_high: float = 0.0
+    duty: float = 1.0
+    frequency: float = 1000.0
+    pwl_points: list[tuple[float, float]] = field(default_factory=list)
+
+
+@dataclass
+class McuExecutionReport:
+    drives: list[PinDrive]
+    serial_output: str
+    serial_lines: list[dict[str, Any]]
+    pin_states: dict[str, dict[str, Any]]
+    diagnostics: list[str]
+    has_inputs: bool
+    servos: list[dict[str, Any]] = field(default_factory=list)
+    i2c_transactions: list[dict[str, Any]] = field(default_factory=list)
+    spi_transactions: list[dict[str, Any]] = field(default_factory=list)
+    virtual_displays: dict[str, dict[str, Any]] = field(default_factory=dict)
+    neopixel_state: dict[str, Any] = field(default_factory=dict)
+
+
+class ServoController:
+    def __init__(self, name: str, mcu: "VirtualMicrocontroller"):
+        self.name = name
+        self.mcu = mcu
+        self.pin_id: str | None = None
+        self.min_us: int = 544
+        self.max_us: int = 2400
+        self.angle: int = 90
+        self.pulse_us: int = 1500
+        self.attached: bool = False
+
+    def attach(self, raw_pin: Any, min_us: int = 544, max_us: int = 2400):
+        self.pin_id = self.mcu.normalize_pin(raw_pin)
+        self.min_us = int(min_us)
+        self.max_us = int(max_us)
+        self.attached = self.pin_id is not None
+        if self.attached:
+            self.write(self.angle)
+
+    def write(self, val: Any):
+        v = int(val)
+        if v >= 400:
+            self.writeMicroseconds(v)
+            return
+        self.angle = max(0, min(180, v))
+        us = int(round(self.min_us + (self.angle / 180.0) * (self.max_us - self.min_us)))
+        self.writeMicroseconds(us)
+
+    def writeMicroseconds(self, us: Any):
+        self.pulse_us = max(400, min(2600, int(us)))
+        self.angle = int(round(((self.pulse_us - self.min_us) / max(self.max_us - self.min_us, 1)) * 180.0))
+        self.angle = max(0, min(180, self.angle))
+        if self.attached and self.pin_id:
+            # 50 Hz standard RC servo PWM (20,000 us period)
+            duty = self.pulse_us / 20000.0
+            self.mcu.set_pwm(self.pin_id, duty, 50.0)
+            self.mcu.servo_events.append({
+                "time_ms": round(self.mcu.time_ms, 3),
+                "name": self.name,
+                "pin": self.pin_id,
+                "angle": self.angle,
+                "pulse_us": self.pulse_us,
+            })
+
+    def read(self) -> int:
+        return self.angle
+
+    def detach(self):
+        if self.attached and self.pin_id:
+            self.mcu.no_tone(self.pin_id)
+        self.attached = False
+
+
+class VirtualWireBus:
+    DEVICES = {
+        0x27: "PCF8574 I2C 16x2 LCD",
+        0x3C: "SSD1306 128x64 OLED",
+        0x68: "MPU6050 6-Axis IMU",
+        0x76: "BMP280 Pressure/Temp Sensor",
+    }
+
+    def __init__(self, mcu: "VirtualMicrocontroller"):
+        self.mcu = mcu
+        self.active = False
+        self.tx_addr: int | None = None
+        self.tx_buf: list[int] = []
+        self.rx_buf: list[int] = []
+        self.last_reg: int = 0x00
+        self.transactions: list[dict[str, Any]] = []
+        self.oled_lines: list[str] = []
+        self.oled_by_addr: dict[int, dict[str, Any]] = {}
+        self.lcd_lines: list[str] = []
+        self.oled_frames: list[dict[str, Any]] = []
+        self.lcd_frames: list[dict[str, Any]] = []
+        self._oled_cur: str = ""
+        self._lcd_cur: str = ""
+
+    def begin(self, addr: Any = None):
+        self.active = True
+
+    def scan(self) -> list[int]:
+        self.active = True
+        return sorted(self.DEVICES.keys())
+
+    def beginTransmission(self, addr: Any):
+        self.active = True
+        self.tx_addr = int(addr) & 0x7F
+        self.tx_buf = []
+
+    def write(self, data: Any) -> int:
+        if isinstance(data, str):
+            raw = [ord(ch) & 0xFF for ch in data]
+        elif isinstance(data, (list, tuple, bytes, bytearray)):
+            raw = [int(b) & 0xFF for b in data]
+        else:
+            raw = [int(data) & 0xFF]
+        self.tx_buf.extend(raw)
+        return len(raw)
+
+    def endTransmission(self, stop: bool = True) -> int:
+        if self.tx_addr is None:
+            return 4
+        addr = self.tx_addr
+        dev_name = self.DEVICES.get(addr, f"I2C Slave 0x{addr:02X}")
+        if self.tx_buf:
+            self.last_reg = self.tx_buf[0]
+        # Decode printable ASCII written to OLED (0x3C) or LCD (0x27)
+        printable = "".join(chr(b) for b in self.tx_buf if 32 <= b <= 126 or b in (10, 13))
+        if addr in (0x3C, 0x3D) and printable.strip():
+            for line in printable.splitlines():
+                if line.strip():
+                    self.oled_lines.append(line.strip()[:21])
+                    self.oled_lines = self.oled_lines[-4:]
+            self.oled_frames.append({"time_ms": round(self.mcu.time_ms, 3), "lines": list(self.oled_lines)})
+        elif addr in (0x27, 0x3F) and printable.strip():
+            for line in printable.splitlines():
+                if line.strip():
+                    self.lcd_lines.append(line.strip()[:16])
+                    self.lcd_lines = self.lcd_lines[-2:]
+            self.lcd_frames.append({"time_ms": round(self.mcu.time_ms, 3), "lines": list(self.lcd_lines)})
+
+        hex_bytes = " ".join(f"0x{b:02X}" for b in self.tx_buf)
+        self.transactions.append({
+            "time_ms": round(self.mcu.time_ms, 3),
+            "dir": "WRITE",
+            "addr": f"0x{addr:02X}",
+            "device": dev_name,
+            "data": hex_bytes or "(ping)",
+            "text": printable.strip(),
+        })
+        self.tx_addr = None
+        return 0
+
+    def requestFrom(self, addr: Any, quantity: Any) -> int:
+        self.active = True
+        a = int(addr) & 0x7F
+        qty = max(1, min(32, int(quantity)))
+        dev_name = self.DEVICES.get(a, f"I2C Slave 0x{a:02X}")
+        # Simulated deterministic sensor registers
+        if a == 0x68:  # MPU6050: live registers from connected sensor.mpu6050
+            imu = self.mcu.get_peripheral("imu_sensor") or {}
+            ax_raw = int(max(-32768, min(32767, round(float(imu.get("accel_x_g", 0.0)) * 16384.0)))) & 0xFFFF
+            ay_raw = int(max(-32768, min(32767, round(float(imu.get("accel_y_g", 0.0)) * 16384.0)))) & 0xFFFF
+            az_raw = int(max(-32768, min(32767, round(float(imu.get("accel_z_g", 1.0)) * 16384.0)))) & 0xFFFF
+            gz_raw = int(max(-32768, min(32767, round(float(imu.get("gyro_z_dps", 0.0)) * 131.0)))) & 0xFFFF
+            temp_raw = int(round((25.0 - 36.53) * 340.0)) & 0xFFFF
+            burst = [
+                (ax_raw >> 8) & 0xFF, ax_raw & 0xFF,
+                (ay_raw >> 8) & 0xFF, ay_raw & 0xFF,
+                (az_raw >> 8) & 0xFF, az_raw & 0xFF,
+                (temp_raw >> 8) & 0xFF, temp_raw & 0xFF,
+                0x00, 0x00, 0x00, 0x00,
+                (gz_raw >> 8) & 0xFF, gz_raw & 0xFF,
+            ]
+            reg_map = {
+                0x75: [0x68],
+                0x3B: burst,
+                0x3F: burst[4:6],
+                0x47: burst[12:14],
+            }
+            payload = reg_map.get(self.last_reg, [0x68] + burst[:5])
+        elif a in (0x76, 0x77):  # BMP280: ID=0x58, temp=25.4C, press=1013hPa
+            reg_map = {
+                0xD0: [0x58],
+            }
+            payload = reg_map.get(self.last_reg, [0x58, 0x80, 0x12, 0x34, 0x56, 0x78])
+        else:
+            payload = [(a + i) & 0xFF for i in range(qty)]
+
+        self.rx_buf = [payload[i % len(payload)] for i in range(qty)]
+        self.transactions.append({
+            "time_ms": round(self.mcu.time_ms, 3),
+            "dir": "READ",
+            "addr": f"0x{a:02X}",
+            "device": dev_name,
+            "data": " ".join(f"0x{b:02X}" for b in self.rx_buf),
+            "text": "",
+        })
+        return len(self.rx_buf)
+
+    def available(self) -> int:
+        return len(self.rx_buf)
+
+    def read(self) -> int:
+        if not self.rx_buf:
+            return -1
+        return self.rx_buf.pop(0)
+
+
+class VirtualSpiBus:
+    def __init__(self, mcu: "VirtualMicrocontroller"):
+        self.mcu = mcu
+        self.active = False
+        self.transactions: list[dict[str, Any]] = []
+
+    def begin(self):
+        self.active = True
+
+    def beginTransaction(self, *args):
+        self.active = True
+
+    def endTransaction(self):
+        pass
+
+    def setClockDivider(self, div: Any):
+        pass
+
+    def setDataMode(self, mode: Any):
+        pass
+
+    def transfer(self, val: Any) -> int:
+        self.active = True
+        mosi = int(val) & 0xFF
+        miso = ((mosi ^ 0xA5) + 1) & 0xFF
+        if len(self.transactions) < 60:
+            self.transactions.append({
+                "time_ms": round(self.mcu.time_ms, 3),
+                "mosi": f"0x{mosi:02X}",
+                "miso": f"0x{miso:02X}",
+            })
+        return miso
+
+
+
+# === MGIXLAB_PROTOCOL_CONTROLLERS_START ===
+class OledDisplayController:
+    _FONT_5X7: dict[str, tuple[int, ...]] = {
+        " ": (0, 0, 0, 0, 0, 0, 0), "!": (4, 4, 4, 4, 4, 0, 4), '"': (10, 10, 0, 0, 0, 0, 0),
+        "#": (10, 31, 10, 10, 31, 10, 0), "$": (4, 15, 20, 14, 5, 30, 4), "%": (25, 26, 4, 4, 11, 19, 0),
+        "&": (8, 20, 20, 8, 21, 18, 13), "'": (4, 4, 0, 0, 0, 0, 0), "(": (2, 4, 8, 8, 8, 4, 2),
+        ")": (8, 4, 2, 2, 2, 4, 8), "*": (0, 4, 21, 14, 21, 4, 0), "+": (0, 4, 4, 31, 4, 4, 0),
+        ",": (0, 0, 0, 0, 4, 4, 8), "-": (0, 0, 0, 31, 0, 0, 0), ".": (0, 0, 0, 0, 0, 12, 12),
+        "/": (1, 2, 2, 4, 8, 8, 16), "0": (14, 17, 19, 21, 25, 17, 14), "1": (4, 12, 4, 4, 4, 4, 14),
+        "2": (14, 17, 1, 6, 8, 16, 31), "3": (31, 2, 4, 2, 1, 17, 14), "4": (2, 6, 10, 18, 31, 2, 2),
+        "5": (31, 16, 30, 1, 1, 17, 14), "6": (6, 8, 16, 30, 17, 17, 14), "7": (31, 1, 2, 4, 8, 8, 8),
+        "8": (14, 17, 17, 14, 17, 17, 14), "9": (14, 17, 17, 15, 1, 2, 12), ":": (0, 12, 12, 0, 12, 12, 0),
+        ";": (0, 12, 12, 0, 12, 4, 8), "<": (2, 4, 8, 16, 8, 4, 2), "=": (0, 0, 31, 0, 31, 0, 0),
+        ">": (8, 4, 2, 1, 2, 4, 8), "?": (14, 17, 1, 2, 4, 0, 4), "@": (14, 17, 23, 21, 23, 16, 14),
+        "A": (14, 17, 17, 31, 17, 17, 17), "B": (30, 17, 17, 30, 17, 17, 30), "C": (14, 17, 16, 16, 16, 17, 14),
+        "D": (28, 18, 17, 17, 17, 18, 28), "E": (31, 16, 16, 30, 16, 16, 31), "F": (31, 16, 16, 30, 16, 16, 16),
+        "G": (14, 17, 16, 23, 17, 17, 15), "H": (17, 17, 17, 31, 17, 17, 17), "I": (14, 4, 4, 4, 4, 4, 14),
+        "J": (7, 2, 2, 2, 2, 18, 12), "K": (17, 18, 20, 24, 20, 18, 17), "L": (16, 16, 16, 16, 16, 16, 31),
+        "M": (17, 27, 21, 21, 17, 17, 17), "N": (17, 25, 21, 19, 17, 17, 17), "O": (14, 17, 17, 17, 17, 17, 14),
+        "P": (30, 17, 17, 30, 16, 16, 16), "Q": (14, 17, 17, 17, 21, 18, 13), "R": (30, 17, 17, 30, 20, 18, 17),
+        "S": (15, 16, 16, 14, 1, 1, 30), "T": (31, 4, 4, 4, 4, 4, 4), "U": (17, 17, 17, 17, 17, 17, 14),
+        "V": (17, 17, 17, 17, 17, 10, 4), "W": (17, 17, 17, 21, 21, 27, 17), "X": (17, 17, 10, 4, 10, 17, 17),
+        "Y": (17, 17, 10, 4, 4, 4, 4), "Z": (31, 1, 2, 4, 8, 16, 31), "[": (14, 8, 8, 8, 8, 8, 14),
+        "]": (14, 2, 2, 2, 2, 2, 14), "^": (4, 10, 17, 0, 0, 0, 0), "_": (0, 0, 0, 0, 0, 0, 31),
+        "a": (0, 0, 14, 1, 15, 17, 15), "b": (16, 16, 22, 25, 17, 17, 30), "c": (0, 0, 14, 16, 16, 17, 14),
+        "d": (1, 1, 13, 19, 17, 17, 15), "e": (0, 0, 14, 17, 31, 16, 14), "f": (6, 9, 8, 28, 8, 8, 8),
+        "g": (0, 15, 17, 17, 15, 1, 14), "h": (16, 16, 22, 25, 17, 17, 17), "i": (4, 0, 12, 4, 4, 4, 14),
+        "j": (2, 0, 6, 2, 2, 18, 12), "k": (16, 16, 18, 20, 24, 20, 18), "l": (12, 4, 4, 4, 4, 4, 14),
+        "m": (0, 0, 26, 21, 21, 21, 17), "n": (0, 0, 22, 25, 17, 17, 17), "o": (0, 0, 14, 17, 17, 17, 14),
+        "p": (0, 0, 30, 17, 30, 16, 16), "q": (0, 0, 13, 19, 15, 1, 1), "r": (0, 0, 22, 25, 16, 16, 16),
+        "s": (0, 0, 14, 16, 14, 1, 30), "t": (8, 8, 28, 8, 8, 9, 6), "u": (0, 0, 17, 17, 17, 19, 13),
+        "v": (0, 0, 17, 17, 17, 10, 4), "w": (0, 0, 17, 17, 21, 21, 10), "x": (0, 0, 17, 10, 4, 10, 17),
+        "y": (0, 17, 17, 15, 1, 14, 0), "z": (0, 0, 31, 2, 4, 8, 31),
+    }
+
+    _PALETTE_RGB: tuple[tuple[int, int, int], ...] = (
+        (0, 0, 0),        # 0: off
+        (248, 250, 252),  # 1: white
+        (239, 68, 68),    # 2: red
+        (34, 197, 94),    # 3: green
+        (56, 189, 248),   # 4: cyan
+        (250, 204, 21),   # 5: yellow
+        (249, 115, 22),   # 6: orange
+        (168, 85, 247),   # 7: purple
+        (236, 72, 153),   # 8: magenta / pink
+        (59, 130, 246),   # 9: blue
+        (74, 222, 128),   # 10: lime
+        (45, 212, 191),   # 11: teal
+        (251, 113, 133),  # 12: coral
+        (253, 224, 71),   # 13: gold
+        (148, 163, 184),  # 14: gray
+        (255, 255, 255),  # 15: bright white
+    )
+
+    _NAMED_COLORS: dict[str, int] = {
+        "black": 0, "off": 0,
+        "white": 1, "on": 1,
+        "inverse": -1, "invert": -1,
+        "red": 2,
+        "green": 3,
+        "cyan": 4, "ice": 4, "sky": 4, "aqua": 4,
+        "yellow": 5,
+        "orange": 6,
+        "purple": 7, "violet": 7,
+        "magenta": 8, "pink": 8, "fuchsia": 8,
+        "blue": 9,
+        "lime": 10,
+        "teal": 11,
+        "coral": 12, "rose": 12,
+        "gold": 13,
+        "gray": 14, "grey": 14, "silver": 14,
+    }
+
+    def __init__(self, mcu: "VirtualMicrocontroller"):
+        self.mcu = mcu
+        self.addr = 0x3C
+        self.lines: list[str] = ["", "", "", ""]
+        self.cursor_x: int = 0
+        self.cursor_y: int = 0
+        self.cursor_row: int = 0
+        self.text_size: int = 1
+        self.text_color: Any = 1
+        self.powered: bool = True
+        self.fb = bytearray(128 * 64)
+        self.cfb = bytearray(128 * 64)
+
+    def _nearest_palette(self, r: int, g: int, b: int) -> int:
+        if r <= 12 and g <= 12 and b <= 12:
+            return 0
+        best_idx = 1
+        best_d = 10**9
+        for idx in range(1, len(self._PALETTE_RGB)):
+            pr, pg, pb = self._PALETTE_RGB[idx]
+            d = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2
+            if d < best_d:
+                best_d = d
+                best_idx = idx
+        return best_idx
+
+    def _resolve_color(self, c: Any) -> int:
+        if c is None:
+            return 1
+        if isinstance(c, bool):
+            return 1 if c else 0
+        if isinstance(c, (tuple, list)) and len(c) >= 3:
+            return self._nearest_palette(int(c[0]), int(c[1]), int(c[2]))
+        if isinstance(c, str):
+            s = c.strip().lower()
+            if s in self._NAMED_COLORS:
+                return self._NAMED_COLORS[s]
+            if s.startswith("#") and len(s) == 7:
+                try:
+                    return self._nearest_palette(int(s[1:3], 16), int(s[3:5], 16), int(s[5:7], 16))
+                except ValueError:
+                    return 1
+            if s.isdigit():
+                c = int(s)
+            else:
+                return 1
+        val = int(c)
+        if val == 0:
+            return 0
+        if val == 1:
+            return 1
+        if val == 2:
+            return -1  # XOR inverse
+        if 3 <= val <= 15:
+            return val
+        if val <= 0xFFFF:
+            # RGB565
+            r = ((val >> 11) & 0x1F) * 255 // 31
+            g = ((val >> 5) & 0x3F) * 255 // 63
+            b = (val & 0x1F) * 255 // 31
+            return self._nearest_palette(r, g, b)
+        # 24-bit 0xRRGGBB
+        return self._nearest_palette((val >> 16) & 0xFF, (val >> 8) & 0xFF, val & 0xFF)
+
+    def color565(self, r: Any, g: Any, b: Any) -> int:
+        return ((int(r) & 0xF8) << 8) | ((int(g) & 0xFC) << 3) | (int(b) >> 3)
+
+    def Color(self, r: Any, g: Any, b: Any) -> int:
+        return ((int(r) & 0xFF) << 16) | ((int(g) & 0xFF) << 8) | (int(b) & 0xFF)
+
+    def begin(self, *args) -> int:
+        for _a in args:
+            if isinstance(_a, int) and 0x08 <= _a <= 0x77:
+                self.addr = _a
+        self.powered = True
+        self.mcu.wire.active = True
+        return 1
+
+    def clearDisplay(self):
+        self.lines = ["", "", "", ""]
+        self.cursor_x = 0
+        self.cursor_y = 0
+        self.cursor_row = 0
+        self.fb = bytearray(128 * 64)
+        self.cfb = bytearray(128 * 64)
+
+    def setTextSize(self, sz: Any):
+        self.text_size = max(1, int(sz))
+
+    def setTextColor(self, *args):
+        if args:
+            self.text_color = args[0]
+
+    def setCursor(self, x: Any, y: Any):
+        self.cursor_x = int(float(x))
+        self.cursor_y = int(float(y))
+        row = self.cursor_y // 16 if self.cursor_y >= 8 else self.cursor_y
+        self.cursor_row = max(0, min(3, row))
+
+    def print(self, val: Any):
+        s = str(val)
+        self.lines[self.cursor_row] = (self.lines[self.cursor_row] + s)[:21]
+
+    def println(self, val: Any = ""):
+        self.print(val)
+        self.cursor_row = min(3, self.cursor_row + 1)
+
+    def _set_px(self, x: int, y: int, c: Any = 1):
+        if 0 <= x < 128 and 0 <= y < 64:
+            idx = y * 128 + x
+            code = self._resolve_color(c)
+            if code == -1:
+                self.fb[idx] ^= 1
+                self.cfb[idx] = 1 if self.fb[idx] else 0
+            else:
+                self.fb[idx] = 1 if code > 0 else 0
+                self.cfb[idx] = code if code > 0 else 0
+
+    def fill(self, c: Any = 0):
+        code = self._resolve_color(c)
+        if code <= 0:
+            self.fb = bytearray(128 * 64)
+            self.cfb = bytearray(128 * 64)
+            self.lines = ["", "", "", ""]
+            self.cursor_row = 0
+        else:
+            self.fb = bytearray([1] * (128 * 64))
+            self.cfb = bytearray([code] * (128 * 64))
+
+    def pixel(self, x: Any, y: Any, c: Any = 1):
+        self._set_px(int(x), int(y), c)
+
+    def hline(self, x: Any, y: Any, w: Any, c: Any = 1):
+        self.drawLine(x, y, int(x) + int(w) - 1, y, c)
+
+    def vline(self, x: Any, y: Any, h: Any, c: Any = 1):
+        self.drawLine(x, y, x, int(y) + int(h) - 1, c)
+
+    def line(self, x0: Any, y0: Any, x1: Any, y1: Any, c: Any = 1):
+        self.drawLine(x0, y0, x1, y1, c)
+
+    def rect(self, x: Any, y: Any, w: Any, h: Any, c: Any = 1):
+        self.drawRect(x, y, w, h, c)
+
+    def fill_rect(self, x: Any, y: Any, w: Any, h: Any, c: Any = 1):
+        self.fillRect(x, y, w, h, c)
+
+    def text(self, s: Any, x: Any = 0, y: Any = 0, c: Any = 1):
+        txt = str(s)
+        bx = int(float(x))
+        by = int(float(y))
+        for idx, ch in enumerate(txt):
+            glyph = self._FONT_5X7.get(ch) or self._FONT_5X7.get(ch.upper()) or self._FONT_5X7[" "]
+            cx = bx + idx * 6
+            for gy in range(7):
+                bits = glyph[gy]
+                if not bits:
+                    continue
+                for gx in range(5):
+                    if bits & (1 << (4 - gx)):
+                        self._set_px(cx + gx, by + gy, c)
+
+    def show(self):
+        self.display()
+
+    def drawPixel(self, x: Any, y: Any, c: Any = 1):
+        self._set_px(int(x), int(y), c)
+
+    def drawLine(self, x0: Any, y0: Any, x1: Any, y1: Any, c: Any = 1):
+        x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
+        dx, dy = abs(x1 - x0), -abs(y1 - y0)
+        sx = 1 if x0 < x1 else -1
+        sy = 1 if y0 < y1 else -1
+        err = dx + dy
+        while True:
+            self._set_px(x0, y0, c)
+            if x0 == x1 and y0 == y1:
+                break
+            e2 = 2 * err
+            if e2 >= dy:
+                err += dy
+                x0 += sx
+            if e2 <= dx:
+                err += dx
+                y0 += sy
+
+    def drawRect(self, x: Any, y: Any, w: Any, h: Any, c: Any = 1):
+        x, y, w, h = int(x), int(y), int(w), int(h)
+        self.drawLine(x, y, x + w - 1, y, c)
+        self.drawLine(x, y + h - 1, x + w - 1, y + h - 1, c)
+        self.drawLine(x, y, x, y + h - 1, c)
+        self.drawLine(x + w - 1, y, x + w - 1, y + h - 1, c)
+
+    def fillRect(self, x: Any, y: Any, w: Any, h: Any, c: Any = 1):
+        x, y, w, h = int(x), int(y), int(w), int(h)
+        for yy in range(y, y + h):
+            for xx in range(x, x + w):
+                self._set_px(xx, yy, c)
+
+    def drawCircle(self, x0: Any, y0: Any, r: Any, c: Any = 1):
+        x0, y0, r = int(x0), int(y0), int(r)
+        x, y, err = r, 0, 0
+        while x >= y:
+            for dx, dy in ((x, y), (y, x), (-y, x), (-x, y), (-x, -y), (-y, -x), (y, -x), (x, -y)):
+                self._set_px(x0 + dx, y0 + dy, c)
+            y += 1
+            err += 1 + 2 * y
+            if 2 * (err - x) + 1 > 0:
+                x -= 1
+                err += 1 - 2 * x
+
+    def fillCircle(self, x0: Any, y0: Any, r: Any, c: Any = 1):
+        x0, y0, r = int(x0), int(y0), int(r)
+        for yy in range(-r, r + 1):
+            for xx in range(-r, r + 1):
+                if xx * xx + yy * yy <= r * r:
+                    self._set_px(x0 + xx, y0 + yy, c)
+
+    def drawBitmap(self, x: Any, y: Any, bitmap: Any, w: Any, h: Any, c: Any = 1):
+        x0, y0, bw, bh = int(x), int(y), int(w), int(h)
+        if isinstance(bitmap, (bytes, bytearray, list, tuple)):
+            row_bytes = (bw + 7) // 8
+            for yy in range(bh):
+                for xx in range(bw):
+                    idx = yy * row_bytes + (xx >> 3)
+                    if idx < len(bitmap) and (int(bitmap[idx]) & (0x80 >> (xx & 7))):
+                        self._set_px(x0 + xx, y0 + yy, c)
+
+    def _pack_fb(self) -> str:
+        if not any(self.fb):
+            return ""
+        out = bytearray(1024)
+        for i in range(1024):
+            b = 0
+            base = i * 8
+            for bit in range(8):
+                if self.fb[base + bit]:
+                    b |= (1 << (7 - bit))
+            out[i] = b
+        return out.hex()
+
+    def _pack_cfb(self) -> str:
+        if not any(v > 1 for v in self.cfb):
+            return ""
+        out = bytearray(4096)
+        for i in range(4096):
+            hi = self.cfb[i * 2] & 0x0F
+            lo = self.cfb[i * 2 + 1] & 0x0F
+            out[i] = (hi << 4) | lo
+        return out.hex()
+
+    def display(self):
+        clean = [ln for ln in self.lines if ln] or list(self.lines)
+        gfx_hex = self._pack_fb()
+        cgfx_hex = self._pack_cfb()
+        frame_obj = {
+            "time_ms": round(self.mcu.time_ms, 3),
+            "lines": list(clean[:4]),
+            "gfx": gfx_hex,
+            "cgfx": cgfx_hex,
+        }
+        self.mcu.wire.oled_lines = list(clean[:4])
+        _slot = self.mcu.wire.oled_by_addr.setdefault(self.addr, {"lines": [], "gfx": "", "cgfx": "", "frames": []})
+        _slot["lines"] = list(clean[:4])
+        _slot["gfx"] = gfx_hex
+        _slot["cgfx"] = cgfx_hex
+        _slot["frames"].append(frame_obj)
+        self.mcu.wire.oled_frames.append(frame_obj)
+
+
+class NeoPixelController:
+    def __init__(self, mcu: "VirtualMicrocontroller", count: int = 12, pin: Any = 6):
+        self.mcu = mcu
+        self.count = max(1, min(64, int(count)))
+        self.pin_id = mcu.normalize_pin(pin)
+        self.brightness = 255
+        self.pixels: list[list[int]] = [[0, 0, 0] for _ in range(self.count)]
+
+    def begin(self):
+        if self.pin_id:
+            self.mcu.pin_mode(self.pin_id, "OUTPUT")
+
+    def clear(self):
+        self.pixels = [[0, 0, 0] for _ in range(self.count)]
+
+    def setBrightness(self, b: Any):
+        self.brightness = max(0, min(255, int(b)))
+
+    def Color(self, r: Any, g: Any, b: Any) -> int:
+        return ((int(r) & 0xFF) << 16) | ((int(g) & 0xFF) << 8) | (int(b) & 0xFF)
+
+    def setPixelColor(self, idx: Any, r_or_packed: Any, g: Any = None, b: Any = None):
+        i = int(idx)
+        if i < 0 or i >= self.count:
+            return
+        if g is None or b is None:
+            packed = int(r_or_packed)
+            r = (packed >> 16) & 0xFF
+            gv = (packed >> 8) & 0xFF
+            bv = packed & 0xFF
+        else:
+            r, gv, bv = int(r_or_packed) & 0xFF, int(g) & 0xFF, int(b) & 0xFF
+        self.pixels[i] = [r, gv, bv]
+
+    def fill(self, color: Any = 0, first: Any = 0, count: Any = 0):
+        packed = int(color)
+        rgb = [(packed >> 16) & 0xFF, (packed >> 8) & 0xFF, packed & 0xFF]
+        start = max(0, int(first))
+        end = self.count if int(count) <= 0 else min(self.count, start + int(count))
+        for i in range(start, end):
+            self.pixels[i] = list(rgb)
+
+    def numPixels(self) -> int:
+        return self.count
+
+    def show(self):
+        scale = self.brightness / 255.0
+        scaled = [[int(round(c * scale)) for c in px] for px in self.pixels]
+        if self.pin_id:
+            any_on = any(sum(px) > 0 for px in scaled)
+            self.mcu.digital_write(self.pin_id, 1 if any_on else 0)
+        self.mcu.neopixel_frames.append({
+            "time_ms": round(self.mcu.time_ms, 3),
+            "pin": self.pin_id,
+            "pixels": scaled,
+            "brightness": round(scale * 100.0, 1),
+        })
+
+
+class DhtSensorController:
+    def __init__(self, mcu: "VirtualMicrocontroller", pin: Any = 2, dtype: Any = 22):
+        self.mcu = mcu
+        self.pin_id = mcu.normalize_pin(pin)
+        self.dtype = int(dtype) if isinstance(dtype, (int, float)) else 22
+
+    def begin(self):
+        if self.pin_id:
+            self.mcu.pin_mode(self.pin_id, "INPUT_PULLUP")
+
+    def _sensor_params(self) -> dict[str, Any]:
+        return self.mcu.get_peripheral("dht22", self.pin_id) or {}
+
+    def readTemperature(self, is_fahrenheit: Any = False) -> float:
+        if self.pin_id:
+            self.mcu.delay_ms(0.2)
+        p = self._sensor_params()
+        tc = float(p.get("temperature_c", 24.5))
+        return round(tc * 1.8 + 32.0, 2) if bool(is_fahrenheit) else round(tc, 2)
+
+    def readHumidity(self) -> float:
+        if self.pin_id:
+            self.mcu.delay_ms(0.2)
+        p = self._sensor_params()
+        return round(float(p.get("humidity_pct", 55.0)), 2)
+
+    def computeHeatIndex(self, t: Any, h: Any, is_fahrenheit: Any = True) -> float:
+        return round(float(t) + 0.05 * float(h), 2)
+
+
+class Mpu6050Controller:
+    def __init__(self, mcu: "VirtualMicrocontroller"):
+        self.mcu = mcu
+
+    def initialize(self):
+        self.mcu.wire.active = True
+
+    def begin(self, *args) -> int:
+        self.mcu.wire.active = True
+        return 1
+
+    def testConnection(self) -> int:
+        return 1
+
+    def _params(self) -> dict[str, Any]:
+        return self.mcu.get_peripheral("imu_sensor") or {}
+
+    def getAccelerationX(self) -> int:
+        return int(round(float(self._params().get("accel_x_g", 0.0)) * 16384.0))
+
+    def getAccelerationY(self) -> int:
+        return int(round(float(self._params().get("accel_y_g", 0.0)) * 16384.0))
+
+    def getAccelerationZ(self) -> int:
+        return int(round(float(self._params().get("accel_z_g", 1.0)) * 16384.0))
+
+    def getRotationZ(self) -> int:
+        return int(round(float(self._params().get("gyro_z_dps", 0.0)) * 131.0))
+
+
+class LcdController:
+    def __init__(self, mcu: "VirtualMicrocontroller", is_i2c: bool = True):
+        self.mcu = mcu
+        self.is_i2c = is_i2c
+        self.lines: list[str] = ["", ""]
+        self.col: int = 0
+        self.row: int = 0
+
+    def init(self):
+        self.mcu.wire.active = True
+
+    def begin(self, cols: Any = 16, rows: Any = 2):
+        if self.is_i2c:
+            self.mcu.wire.active = True
+
+    def backlight(self):
+        pass
+
+    def noBacklight(self):
+        pass
+
+    def clear(self):
+        self.lines = ["", ""]
+        self.col = 0
+        self.row = 0
+        self._sync()
+
+    def setCursor(self, c: Any, r: Any):
+        self.col = max(0, min(15, int(c)))
+        self.row = max(0, min(1, int(r)))
+
+    def print(self, val: Any):
+        s = str(val)
+        cur = self.lines[self.row].ljust(self.col)
+        updated = (cur[:self.col] + s + cur[self.col + len(s):])[:16]
+        self.lines[self.row] = updated
+        self.col = min(15, self.col + len(s))
+        self._sync()
+
+    def println(self, val: Any = ""):
+        self.print(val)
+        self.row = min(1, self.row + 1)
+        self.col = 0
+
+    def _sync(self):
+        self.mcu.wire.lcd_lines = list(self.lines)
+        self.mcu.wire.lcd_frames.append({
+            "time_ms": round(self.mcu.time_ms, 3),
+            "lines": list(self.lines),
+        })
+# === MGIXLAB_PROTOCOL_CONTROLLERS_END ===
+
+
+class VirtualMicrocontroller:
+    def __init__(
+        self,
+        vcc: float,
+        port_ids: list[str],
+        stop_time_ms: float = 20.0,
+        max_loops: int = 5000,
+        adc_bits: int = 10,
+        sense_voltages: dict[str, float] | None = None,
+        sense_waveforms: dict[str, list[tuple[float, float]]] | None = None,
+        peripherals: list[dict[str, Any]] | None = None,
+    ):
+        self.vcc = float(vcc)
+        self.valid_ports = set(port_ids)
+        if "gp0" in self.valid_ports:
+            self.valid_ports.add("gp25")
+        self.stop_time_ms = max(float(stop_time_ms), 1.0)
+        self._wall_start = time.monotonic()
+        self.max_loops = max_loops
+        self.adc_bits = adc_bits
+        self.adc_max = (1 << adc_bits) - 1
+        self.sense_voltages = dict(sense_voltages or {})
+        self.sense_waveforms = dict(sense_waveforms or {})
+
+        self.time_ms: float = 0.0
+        self.serial_baud: int = 9600
+        self._serial_buf: str = ""
+        self.serial_lines: list[dict[str, Any]] = []
+        self.diagnostics: list[str] = []
+
+        self.pin_modes: dict[str, str] = {}
+        self.pin_events: dict[str, list[tuple[float, str, float, float]]] = {}
+        self.current_output: dict[str, tuple[str, float, float]] = {}
+
+        self.servos: dict[str, ServoController] = {}
+        self.servo_events: list[dict[str, Any]] = []
+        self.wire = VirtualWireBus(self)
+        self.spi = VirtualSpiBus(self)
+        self.peripherals = list(peripherals or [])
+        self.neopixel_frames: list[dict[str, Any]] = []
+        self.interrupts: dict[str, dict[str, Any]] = {}
+
+    def get_peripheral(self, family: str, pin_id: str | None = None) -> dict[str, Any] | None:
+        for p in self.peripherals:
+            if p.get("family") == family:
+                if pin_id is None or pin_id in (p.get("mcu_pins") or []):
+                    return p.get("parameters") or {}
+        for p in self.peripherals:
+            if p.get("family") == family:
+                return p.get("parameters") or {}
+        return None
+
+    def create_servo(self, name: str) -> ServoController:
+        srv = ServoController(name, self)
+        self.servos[name] = srv
+        return srv
+
+    def should_stop(self) -> bool:
+        return self.time_ms >= self.stop_time_ms or (time.monotonic() - self._wall_start) > 1.5
+
+    def attach_interrupt(self, raw_pin: Any, isr_callback: Any, mode: Any = "CHANGE"):
+        pin = self.normalize_pin(raw_pin)
+        if not pin:
+            _diag_msg = f"Unknown interrupt pin '{raw_pin}'"
+            if _diag_msg not in self.diagnostics:
+                self.diagnostics.append(_diag_msg)
+            return
+        if pin not in self.pin_modes:
+            self.pin_modes[pin] = "INPUT"
+        self.interrupts[pin] = {
+            "callback": isr_callback,
+            "mode": str(mode).upper(),
+            "last_level": self.digital_read(pin),
+        }
+
+    def poll_interrupts(self):
+        for pin, info in list(self.interrupts.items()):
+            cur = self.digital_read(pin)
+            prev = info["last_level"]
+            info["last_level"] = cur
+            mode = info["mode"]
+            fired = (
+                (mode == "RISING" and prev == 0 and cur == 1)
+                or (mode == "FALLING" and prev == 1 and cur == 0)
+                or (mode == "CHANGE" and prev != cur)
+            )
+            if fired and callable(info["callback"]):
+                info["callback"]()
+
+    def normalize_pin(self, raw: Any) -> str | None:
+        _p_raw = str(raw).strip().lower()
+        if "gp0" in self.valid_ports and _p_raw in ("25", "gp25", "led", "led_builtin"):
+            return "gp25"
+        if _p_raw.isdigit() and f"gp{_p_raw}" in self.valid_ports:
+            return f"gp{_p_raw}"
+        token = str(raw).strip().strip('"\'').upper()
+        _raw_s = str(raw).strip().lower()
+        if _raw_s.isdigit() and f"gp{_raw_s}" in self.valid_ports:
+            return f"gp{_raw_s}"
+        if token == "LED_BUILTIN":
+            for builtin in ("d13", "gpio2", "gp25", "pa5", "gpio48"):
+                if builtin in self.valid_ports:
+                    return builtin
+        candidates = [
+            token.lower(),
+            f"d{token.lower()}",
+            f"gpio{token.lower()}",
+            f"gp{token.lower()}",
+        ]
+        for cand in candidates:
+            if cand in self.valid_ports:
+                return cand
+        for port in self.valid_ports:
+            if port.upper() == token:
+                return port
+        return None
+
+    def pin_mode(self, raw_pin: Any, mode: Any):
+        pin = self.normalize_pin(raw_pin)
+        if not pin:
+            _diag_msg = f"Unknown pin '{raw_pin}' in pinMode()"
+            if _diag_msg not in self.diagnostics:
+                self.diagnostics.append(_diag_msg)
+            return
+        m = str(mode).upper()
+        if "PULLUP" in m:
+            self.pin_modes[pin] = "INPUT_PULLUP"
+        elif "IN" in m:
+            self.pin_modes[pin] = "INPUT"
+        else:
+            self.pin_modes[pin] = "OUTPUT"
+            if pin not in self.current_output:
+                self._record_output(pin, "dc", 0.0, 0.0)
+
+    def _record_output(self, pin: str, kind: str, a: float, b: float):
+        if pin not in self.pin_modes:
+            self.pin_modes[pin] = "OUTPUT"
+        state = (kind, a, b)
+        if self.current_output.get(pin) == state:
+            return
+        self.current_output[pin] = state
+        events = self.pin_events.setdefault(pin, [])
+        if events and abs(events[-1][0] - self.time_ms) < 1e-9:
+            events[-1] = (self.time_ms, kind, a, b)
+        else:
+            events.append((self.time_ms, kind, a, b))
+
+    def digital_write(self, raw_pin: Any, raw_val: Any):
+        pin = self.normalize_pin(raw_pin)
+        if not pin:
+            _diag_msg = f"Unknown pin '{raw_pin}' in digitalWrite()"
+            if _diag_msg not in self.diagnostics:
+                self.diagnostics.append(_diag_msg)
+            return
+        high = bool(raw_val) if isinstance(raw_val, (int, float, bool)) else str(raw_val).upper() in {"HIGH", "1", "TRUE"}
+        self._record_output(pin, "dc", self.vcc if high else 0.0, 0.0)
+
+    def get_output_level(self, raw_pin: Any) -> int:
+        pin = self.normalize_pin(raw_pin)
+        if not pin or pin not in self.current_output:
+            return 0
+        kind, a, _ = self.current_output[pin]
+        return 1 if a > (self.vcc * 0.5 if kind == "dc" else 0.5) else 0
+
+    def _interpolate_waveform(self, pts: list[tuple[float, float]], t_sec: float) -> float:
+        if not pts:
+            return 0.0
+        if t_sec <= pts[0][0]:
+            return pts[0][1]
+        if t_sec >= pts[-1][0]:
+            return pts[-1][1]
+        times = [p[0] for p in pts]
+        idx = bisect.bisect_left(times, t_sec)
+        if idx == 0:
+            return pts[0][1]
+        t0, v0 = pts[idx - 1]
+        t1, v1 = pts[idx]
+        if t1 <= t0:
+            return v1
+        alpha = (t_sec - t0) / (t1 - t0)
+        return v0 + alpha * (v1 - v0)
+
+    def _measured_pin_voltage(self, pin: str) -> float:
+        if pin in self.sense_waveforms and self.sense_waveforms[pin]:
+            return self._interpolate_waveform(self.sense_waveforms[pin], self.time_ms / 1000.0)
+        if pin in self.sense_voltages:
+            return float(self.sense_voltages[pin])
+        if self.pin_modes.get(pin) == "INPUT_PULLUP":
+            return self.vcc
+        if pin in self.current_output:
+            kind, a, _ = self.current_output[pin]
+            return a if kind == "dc" else a * self.vcc
+        return 0.0
+
+    def digital_read(self, raw_pin: Any) -> int:
+        pin = self.normalize_pin(raw_pin)
+        if not pin:
+            return 0
+        if pin not in self.pin_modes:
+            self.pin_modes[pin] = "INPUT"
+        v = self._measured_pin_voltage(pin)
+        return 1 if v >= (self.vcc * 0.5) else 0
+
+    def pulse_in(self, raw_pin: Any, raw_state: Any = 1, timeout_us: float = 30000.0) -> int:
+        pin = self.normalize_pin(raw_pin)
+        if not pin:
+            return 0
+        if pin not in self.pin_modes:
+            self.pin_modes[pin] = "INPUT"
+        want_high = bool(raw_state) if isinstance(raw_state, (int, float, bool)) else str(raw_state).upper() in {"HIGH", "1", "TRUE"}
+        us_params = self.get_peripheral("ultrasonic", pin) or self.get_peripheral("ultrasonic")
+        if us_params is not None:
+            dist_cm = max(2.0, min(400.0, float(us_params.get("distance_cm", 25.0))))
+            pulse_us = int(round((2.0 * dist_cm) / 0.0343))
+            self.delay_ms(min(float(timeout_us) / 1000.0, pulse_us / 1000.0))
+            return pulse_us if want_high else 0
+        wf = self.sense_waveforms.get(pin) or []
+        if len(wf) >= 2:
+            thresh = self.vcc * 0.5
+            t_start = None
+            for t_s, v in wf:
+                is_hi = v >= thresh
+                if is_hi == want_high and t_start is None:
+                    t_start = t_s
+                elif is_hi != want_high and t_start is not None:
+                    dur_us = int(round((t_s - t_start) * 1e6))
+                    self.delay_ms(min(float(timeout_us) / 1000.0, dur_us / 1000.0))
+                    return dur_us
+        return 0
+
+    def analog_read(self, raw_pin: Any) -> int:
+        pin = self.normalize_pin(raw_pin)
+        if not pin:
+            return 0
+        if pin not in self.pin_modes:
+            self.pin_modes[pin] = "INPUT"
+        v = max(0.0, min(self.vcc, self._measured_pin_voltage(pin)))
+        return int(round((v / max(self.vcc, 1e-6)) * self.adc_max))
+
+    def analog_write(self, raw_pin: Any, raw_val: Any):
+        pin = self.normalize_pin(raw_pin)
+        if not pin:
+            return
+        duty = max(0.0, min(1.0, float(raw_val) / 255.0))
+        self.set_pwm(pin, duty, 1000.0)
+
+    def set_pwm(self, raw_pin: Any, duty: float, freq_hz: float):
+        pin = self.normalize_pin(raw_pin)
+        if not pin:
+            return
+        duty = max(0.0, min(1.0, float(duty)))
+        freq_hz = max(1.0, float(freq_hz))
+        if duty <= 0.0:
+            self._record_output(pin, "dc", 0.0, 0.0)
+        elif duty >= 1.0:
+            self._record_output(pin, "dc", self.vcc, 0.0)
+        else:
+            self._record_output(pin, "pwm", duty, freq_hz)
+
+    def tone(self, raw_pin: Any, freq_hz: float, duration_ms: float | None = None):
+        pin = self.normalize_pin(raw_pin)
+        if not pin:
+            return
+        self.set_pwm(pin, 0.5, freq_hz)
+        if duration_ms is not None and duration_ms > 0:
+            self.delay_ms(duration_ms)
+            self.no_tone(pin)
+
+    def no_tone(self, raw_pin: Any):
+        pin = self.normalize_pin(raw_pin)
+        if not pin:
+            return
+        self._record_output(pin, "dc", 0.0, 0.0)
+
+    def delay_ms(self, ms: float):
+        if ms > 0:
+            self.time_ms = min(self.stop_time_ms, self.time_ms + float(ms))
+
+    def serial_print(self, text: str):
+        self._serial_buf += str(text)
+        while "\n" in self._serial_buf:
+            line, self._serial_buf = self._serial_buf.split("\n", 1)
+            self.serial_lines.append({"time_ms": round(self.time_ms, 3), "text": line})
+
+    def serial_println(self, text: str = ""):
+        self.serial_print(f"{text}\n")
+
+    def finalize(self) -> McuExecutionReport:
+        if self._serial_buf:
+            self.serial_lines.append({"time_ms": round(self.time_ms, 3), "text": self._serial_buf})
+            self._serial_buf = ""
+
+        drives: list[PinDrive] = []
+        pin_states: dict[str, dict[str, Any]] = {}
+        has_inputs = False
+
+        for pin in sorted(self.pin_modes.keys()):
+            mode = self.pin_modes[pin]
+            if mode in {"INPUT", "INPUT_PULLUP"}:
+                has_inputs = True
+                v = self._measured_pin_voltage(pin)
+                adc_val = int(round((max(0.0, min(self.vcc, v)) / max(self.vcc, 1e-6)) * self.adc_max))
+                drives.append(
+                    PinDrive(
+                        pin_id=pin,
+                        mode="input_pullup" if mode == "INPUT_PULLUP" else "input",
+                        v_low=0.0,
+                        v_high=self.vcc if mode == "INPUT_PULLUP" else 0.0,
+                    )
+                )
+                pin_states[pin] = {
+                    "mode": mode,
+                    "voltage": round(v, 3),
+                    "logic": "HIGH" if v >= self.vcc * 0.5 else "LOW",
+                    "adc": adc_val,
+                }
+                continue
+
+            events = self.pin_events.get(pin, [(0.0, "dc", 0.0, 0.0)])
+            if len(events) == 1:
+                _, kind, a, b = events[0]
+                if kind == "dc":
+                    drives.append(PinDrive(pin_id=pin, mode="dc", v_low=0.0, v_high=a, duty=1.0))
+                    pin_states[pin] = {
+                        "mode": "OUTPUT",
+                        "voltage": round(a, 3),
+                        "logic": "HIGH" if a >= self.vcc * 0.5 else "LOW",
+                    }
+                else:
+                    avg_v = a * self.vcc
+                    drives.append(PinDrive(pin_id=pin, mode="pwm", v_low=0.0, v_high=self.vcc, duty=a, frequency=b))
+                    pin_states[pin] = {
+                        "mode": f"PWM ({int(b)} Hz)",
+                        "voltage": round(avg_v, 3),
+                        "duty_pct": round(a * 100.0, 1),
+                    }
+                continue
+
+            pwl: list[tuple[float, float]] = []
+            end_ms = max(self.time_ms, self.stop_time_ms)
+            for idx, (t0_ms, kind, a, b) in enumerate(events):
+                t1_ms = events[idx + 1][0] if idx + 1 < len(events) else end_ms
+                t0_s = t0_ms / 1000.0
+                t1_s = max(t0_s, t1_ms / 1000.0)
+                if kind == "dc":
+                    if pwl and abs(pwl[-1][1] - a) > 1e-6:
+                        pwl.append((max(pwl[-1][0] + 1e-7, t0_s), a))
+                    elif not pwl:
+                        pwl.append((t0_s, a))
+                    if t1_s > pwl[-1][0]:
+                        pwl.append((t1_s, a))
+                else:
+                    period = 1.0 / max(b, 1.0)
+                    tr = min(period * 0.01, 2e-6)
+                    t_cur = t0_s
+                    cycles = 0
+                    while t_cur < t1_s and cycles < 400:
+                        t_high_end = min(t1_s, t_cur + period * a)
+                        t_next = min(t1_s, t_cur + period)
+                        if t_high_end > t_cur:
+                            pwl.append((t_cur, self.vcc))
+                            pwl.append((max(t_cur + tr, t_high_end), self.vcc))
+                        if t_next > t_high_end:
+                            pwl.append((min(t1_s, t_high_end + tr), 0.0))
+                            pwl.append((t_next, 0.0))
+                        t_cur = t_next
+                        cycles += 1
+
+            if not pwl:
+                pwl = [(0.0, 0.0)]
+            avg_v = sum(v for _, v in pwl) / len(pwl)
+            drives.append(
+                PinDrive(
+                    pin_id=pin,
+                    mode="pwl",
+                    v_low=min(v for _, v in pwl),
+                    v_high=max(v for _, v in pwl),
+                    duty=avg_v / max(self.vcc, 1e-6),
+                    pwl_points=pwl,
+                )
+            )
+            last_v = pwl[-1][1]
+            pin_states[pin] = {
+                "mode": "OUTPUT (Dynamic)",
+                "voltage": round(last_v, 3),
+                "logic": "HIGH" if last_v >= self.vcc * 0.5 else "LOW",
+            }
+
+        servos_summary = [
+            {
+                "name": s.name,
+                "pin": s.pin_id,
+                "angle": s.angle,
+                "pulse_us": s.pulse_us,
+                "attached": s.attached,
+            }
+            for s in self.servos.values()
+        ]
+        virtual_displays = {}
+        if self.wire.oled_lines or self.wire.oled_frames or self.wire.oled_by_addr:
+            virtual_displays["oled"] = {
+                "type": "SSD1306 128x64 OLED (0x3C)",
+                "lines": self.wire.oled_lines,
+                "frames": self.wire.oled_frames,
+                "by_addr": self.wire.oled_by_addr,
+            }
+        if self.wire.lcd_lines or self.wire.lcd_frames:
+            virtual_displays["lcd"] = {
+                "type": "PCF8574 16x2 LCD (0x27)",
+                "lines": self.wire.lcd_lines,
+                "frames": self.wire.lcd_frames,
+            }
+        neopixel_state = {}
+        if self.neopixel_frames:
+            last_np = self.neopixel_frames[-1]
+            neopixel_state = {
+                "pin": last_np.get("pin"),
+                "pixels": last_np.get("pixels", []),
+                "brightness": last_np.get("brightness", 100.0),
+                "frames": self.neopixel_frames,
+            }
+
+        serial_text = "\n".join(item["text"] for item in self.serial_lines)
+        return McuExecutionReport(
+            drives=drives,
+            serial_output=serial_text,
+            serial_lines=self.serial_lines,
+            pin_states=pin_states,
+            diagnostics=self.diagnostics,
+            has_inputs=has_inputs,
+            servos=servos_summary,
+            i2c_transactions=self.wire.transactions,
+            spi_transactions=self.spi.transactions,
+            virtual_displays=virtual_displays,
+            neopixel_state=neopixel_state,
+        )
+
+
+def _is_micropython(code: str) -> bool:
+    return bool(re.search(r"^\s*(?:from\s+machine\s+import|import\s+(?:machine|time|utime)|def\s+\w+\s*\(|while\s+True\s*:)", code, re.M))
+
+
+def run_mcu_firmware(
+    firmware: str,
+    vcc: float,
+    port_ids: list[str],
+    stop_time_ms: float = 20.0,
+    adc_bits: int = 10,
+    sense_voltages: dict[str, float] | None = None,
+    sense_waveforms: dict[str, list[tuple[float, float]]] | None = None,
+    peripherals: list[dict[str, Any]] | None = None,
+) -> McuExecutionReport:
+    mcu = VirtualMicrocontroller(
+        vcc=vcc,
+        port_ids=port_ids,
+        stop_time_ms=stop_time_ms,
+        adc_bits=adc_bits,
+        sense_voltages=sense_voltages,
+        sense_waveforms=sense_waveforms,
+        peripherals=peripherals,
+    )
+    code = (firmware or "").strip()
+    if code:
+        try:
+            if _is_micropython(code):
+                execute_mpy_firmware(code, mcu)
+            else:
+                execute_cpp_firmware(code, mcu)
+        except Exception as exc:
+            mcu.diagnostics.append(f"Firmware runtime error: {exc}")
+    return mcu.finalize()

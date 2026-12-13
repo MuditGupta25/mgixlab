@@ -1,0 +1,629 @@
+from mgixlab.engines.multiphysics.visual_state import compute_component_visual_states
+import math
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from mgixlab.diagnostics.models import Diagnostic
+from mgixlab.engines.base import SimulationEngine
+from mgixlab.engines.contracts import (
+    EngineCapability,
+    Measurement,
+    MeasurementSeries,
+    SimulationRequest,
+    SimulationResult,
+)
+from mgixlab.engines.analog.compiler import compile_analog_ir
+from mgixlab.engines.analog.netlist import generate_spice_netlist
+from mgixlab.experiments.schema import Experiment
+
+
+
+class NgspiceEngine(SimulationEngine):
+    engine_id = "ngspice"
+
+    def __init__(
+        self,
+        executable: str = "ngspice",
+        timeout_seconds: float = 15.0,
+        registry=None,
+    ):
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive.")
+
+        self.executable = shutil.which(executable) or executable
+        self.timeout_seconds = timeout_seconds
+        self.registry = registry
+        self.engine_version = self._detect_version()
+
+    def _detect_version(self) -> str:
+        if not shutil.which(self.executable):
+            return "unavailable"
+
+        try:
+            completed = subprocess.run(
+                [self.executable, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            output = completed.stdout + completed.stderr
+            match = re.search(r"ngspice[- ]([0-9][\w.-]*)", output, re.I)
+            return match.group(1) if match else "unknown"
+        except (OSError, subprocess.SubprocessError):
+            return "unknown"
+
+    def capabilities(self) -> list[EngineCapability]:
+        return [
+            EngineCapability(
+                domain="electrical.analog",
+                analyses=["dc_operating_point", "transient"],
+                features=[
+                    "resistors",
+                    "capacitors",
+                    "inductors",
+                    "ideal_voltage_sources",
+                    "electrical_reference",
+                    "node_voltages",
+                    "branch_currents",
+                    "transient_waveforms",
+                ],
+            )
+        ]
+
+    @staticmethod
+    def _diagnostic(code: str, message: str, severity: str = "error"):
+        return Diagnostic(
+            code=code,
+            severity=severity,
+            message=message,
+        )
+
+    def _result(
+        self,
+        request: SimulationRequest,
+        status: str,
+        diagnostics=None,
+        raw_output=None,
+        measurements=None,
+        series=None,
+        metadata=None,
+    ) -> SimulationResult:
+        return SimulationResult(
+            status=status,
+            engine_id=self.engine_id,
+            engine_version=self.engine_version,
+            analysis_type=request.analysis_type,
+            diagnostics=diagnostics or [],
+            raw_output=raw_output,
+            measurements=measurements or [],
+            series=series or [],
+            metadata=metadata or {},
+        )
+
+    @staticmethod
+    def _parse_output(output: str) -> dict[str, float]:
+        values = {}
+        pattern = re.compile(
+            r"^\s*([@A-Za-z][A-Za-z0-9_.$#\[\]()]*?)\s*=\s*"
+            r"([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)",
+            re.MULTILINE,
+        )
+
+        for match in pattern.finditer(output):
+            name = match.group(1).casefold()
+            value = float(match.group(2))
+            if math.isfinite(value):
+                values[name] = value
+
+        return values
+
+    @staticmethod
+    def _parse_transient_data(data_text: str, ir) -> list[MeasurementSeries]:
+        non_ref_nodes = [node for node in ir.nodes if not node.reference]
+        times: list[float] = []
+        columns: list[list[float]] = [[] for _ in non_ref_nodes]
+
+        for line in data_text.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            parts = stripped.split()
+            if len(parts) < 1 + len(non_ref_nodes):
+                continue
+            try:
+                row = [float(p) for p in parts[: 1 + len(non_ref_nodes)]]
+            except ValueError:
+                continue
+            if not all(math.isfinite(v) for v in row):
+                continue
+            times.append(row[0])
+            for idx, val in enumerate(row[1:]):
+                columns[idx].append(val)
+
+        series_list = []
+        for node, y_vals in zip(non_ref_nodes, columns):
+            series_list.append(
+                MeasurementSeries(
+                    name=f"node_voltage:{node.id}",
+                    unit="V",
+                    x_name="time",
+                    x_unit="s",
+                    x=times,
+                    y=y_vals,
+                    location={"node_id": node.id},
+                )
+            )
+        return series_list
+
+    @staticmethod
+    def _spice_name(element) -> str:
+        prefix = element.element_type.upper()
+        instance_id = element.instance_id
+        if instance_id.upper().startswith(prefix):
+            return instance_id
+        return prefix + instance_id
+
+    def _map_measurements(self, ir, parsed):
+        measurements = []
+        node_voltages = {}
+
+        for node in ir.nodes:
+            if node.reference:
+                voltage = 0.0
+            else:
+                voltage = parsed.get(node.id.casefold())
+                if voltage is None:
+                    voltage = parsed.get(f"v({node.id})".casefold())
+                if voltage is None:
+                    continue
+
+            node_voltages[node.id] = voltage
+            measurements.append(
+                Measurement(
+                    name=f"node_voltage:{node.id}",
+                    value=voltage,
+                    unit="V",
+                    location={"node_id": node.id},
+                )
+            )
+
+        for element in ir.elements:
+            positive = node_voltages.get(element.positive_node)
+            negative = node_voltages.get(element.negative_node)
+
+            if positive is None or negative is None:
+                continue
+
+            voltage = positive - negative
+            location = {
+                "component_id": element.instance_id,
+                "model_id": element.model_id,
+                "positive_node": element.positive_node,
+                "negative_node": element.negative_node,
+            }
+            prefix = element.element_type.upper()
+
+            model_prefixes = {
+                "source.voltage_ideal": "V",
+                "source.current_ideal": "I",
+                "passive.resistor": "R",
+                "passive.capacitor": "C",
+                "passive.inductor": "L",
+                "semiconductor.diode": "D",
+            }
+            prefix = model_prefixes.get(element.model_id, prefix)
+
+            spice_name = self._spice_name(element)
+            current = None
+
+            if prefix == "R":
+                resistance = float(element.parameters["resistance"])
+                if resistance > 0 and math.isfinite(resistance):
+                    current = voltage / resistance
+
+            elif prefix == "V":
+                current = parsed.get(f"{spice_name}#branch".casefold())
+
+            elif prefix == "I":
+                current = float(element.parameters["current"])
+
+            elif prefix == "C":
+                current = 0.0
+
+            elif prefix == "L":
+                current = parsed.get(f"{spice_name}#branch".casefold())
+
+            elif prefix == "D":
+                current = parsed.get(f"@{spice_name}[id]".casefold())
+
+            measurements.append(
+                Measurement(
+                    name=f"component_voltage:{element.instance_id}",
+                    value=voltage,
+                    unit="V",
+                    location=location,
+                )
+            )
+
+            if current is None or not math.isfinite(current):
+                continue
+
+            power_absorbed = voltage * current
+
+            measurements.append(
+                Measurement(
+                    name=f"component_current:{element.instance_id}",
+                    value=current,
+                    unit="A",
+                    location=location,
+                )
+            )
+            measurements.append(
+                Measurement(
+                    name=f"component_power:{element.instance_id}",
+                    value=power_absorbed,
+                    unit="W",
+                    location=location,
+                )
+            )
+
+            if prefix in {"V", "I"}:
+                measurements.append(
+                    Measurement(
+                        name=f"component_delivered_power:{element.instance_id}",
+                        value=-power_absorbed,
+                        unit="W",
+                        location=location,
+                    )
+                )
+
+        return measurements
+
+    def execute(self, request: SimulationRequest) -> SimulationResult:
+        res = self._execute_raw(request)
+        if res.metadata:
+            for mcu_id, tel in (res.metadata.get("mcu_telemetry") or {}).items():
+                for al in tel.get("electrical_alerts") or []:
+                    if str(al.get("pin", "")).lower() in {'rst', 'agnd', '5v', 'aref', 'gnd2', 'vbat', 'en', 'gnd1', 'dgnd', 'reset', 'gnd3', 'gnd', 'vsys', 'gnd4', '3v3', '3v3_2', 'ioref', 'vbus', 'raw', 'vin'}:
+                        continue
+                    res.diagnostics.append(
+                        Diagnostic(
+                            code=al["code"],
+                            severity="warning",
+                            message=f"{mcu_id}: {al['message']}",
+                            location={"component_id": mcu_id, "pin": al["pin"]},
+                        )
+                    )
+        return res
+
+    def _execute_raw(self, request: SimulationRequest) -> SimulationResult:
+        if request.analysis_type not in {"dc_operating_point", "transient"}:
+            return self._result(
+                request,
+                "UNSUPPORTED",
+                [self._diagnostic(
+                    "ANALYSIS_UNSUPPORTED",
+                    f"ngspice adapter does not currently support "
+                    f"'{request.analysis_type}'.",
+                )],
+            )
+
+        if not shutil.which(self.executable):
+            return self._result(
+                request,
+                "UNSUPPORTED",
+                [self._diagnostic(
+                    "ENGINE_NOT_FOUND",
+                    f"Could not find ngspice executable: {self.executable}",
+                )],
+            )
+
+        if request.experiment is None:
+            return self._result(
+                request,
+                "INVALID_CIRCUIT",
+                [self._diagnostic(
+                    "EXPERIMENT_MISSING",
+                    "SimulationRequest must contain an experiment.",
+                )],
+            )
+
+        data_filename = "mgixlab_transient.dat"
+
+        try:
+            experiment = (
+                request.experiment
+                if isinstance(request.experiment, Experiment)
+                else Experiment.model_validate(request.experiment)
+            )
+            ir = compile_analog_ir(
+                experiment,
+                registry=self.registry,
+                analysis_type=request.analysis_type,
+                analysis_settings=request.parameters,
+            )
+            input_nodes = ir.analysis_settings.get("_mcu_input_nodes") or {}
+            if input_nodes:
+                probe_type = "transient" if request.analysis_type == "transient" else "dc_operating_point"
+                probe_params = dict(request.parameters or {}) if probe_type == "transient" else {}
+                probe_ir = compile_analog_ir(
+                    experiment,
+                    registry=self.registry,
+                    analysis_type=probe_type,
+                    analysis_settings=probe_params,
+                )
+                with tempfile.TemporaryDirectory(prefix="mgixlab-probe-") as ptmp:
+                    pdata = Path(ptmp) / "probe.dat" if probe_type == "transient" else None
+                    probe_netlist = generate_spice_netlist(probe_ir, data_path=pdata.name if pdata else None)
+                    pfile = Path(ptmp) / "probe.cir"
+                    pfile.write_text(probe_netlist, encoding="utf-8")
+                    subprocess.run(
+                        [self.executable, "-b", str(pfile)],
+                        capture_output=True,
+                        text=True,
+                        timeout=self.timeout_seconds,
+                        check=False,
+                        cwd=ptmp,
+                    )
+                    sense_map = {}
+                    sense_wf = {}
+                    if probe_type == "transient" and pdata and pdata.exists():
+                        probe_series = self._parse_transient_data(pdata.read_text(encoding="utf-8", errors="ignore"), probe_ir)
+                        node_wf = {}
+                        for s in probe_series:
+                            if ":" in s.name:
+                                nid = s.name.split(":", 1)[1].lower()
+                                node_wf[nid] = list(zip(s.x, s.y))
+                        for mcu_id, pin_map in input_nodes.items():
+                            sense_wf[mcu_id] = {}
+                            sense_map[mcu_id] = {}
+                            for pin_id, node_id in pin_map.items():
+                                if node_id == "0":
+                                    sense_wf[mcu_id][pin_id] = [(0.0, 0.0)]
+                                    sense_map[mcu_id][pin_id] = 0.0
+                                elif node_id.lower() in node_wf:
+                                    pts = node_wf[node_id.lower()]
+                                    sense_wf[mcu_id][pin_id] = pts
+                                    sense_map[mcu_id][pin_id] = pts[-1][1] if pts else 0.0
+                    else:
+                        pcomp = subprocess.run(
+                            [self.executable, "-b", str(pfile)],
+                            capture_output=True,
+                            text=True,
+                            timeout=self.timeout_seconds,
+                            check=False,
+                            cwd=ptmp,
+                        )
+                        parsed_probe = self._parse_output(pcomp.stdout + pcomp.stderr)
+                        for mcu_id, pin_map in input_nodes.items():
+                            sense_map[mcu_id] = {}
+                            for pin_id, node_id in pin_map.items():
+                                if node_id == "0":
+                                    sense_map[mcu_id][pin_id] = 0.0
+                                else:
+                                    v_val = parsed_probe.get(node_id.casefold())
+                                    if v_val is None:
+                                        v_val = parsed_probe.get(f"v({node_id})".casefold())
+                                    if v_val is not None:
+                                        sense_map[mcu_id][pin_id] = v_val
+                ir = compile_analog_ir(
+                    experiment,
+                    registry=self.registry,
+                    analysis_type=request.analysis_type,
+                    analysis_settings=request.parameters,
+                    sense_voltages=sense_map,
+                    sense_waveforms=sense_wf,
+                )
+            netlist = generate_spice_netlist(
+                ir,
+                data_path=data_filename if request.analysis_type == "transient" else None,
+            )
+
+        except Exception as exc:
+            message = str(exc)
+            lowered = message.casefold()
+            unsupported = any(
+                token in lowered
+                for token in (
+                    "unsupported",
+                    "does not yet support",
+                    "no analog compiler mapping",
+                )
+            )
+            return self._result(
+                request,
+                "UNSUPPORTED" if unsupported else "INVALID_CIRCUIT",
+                [self._diagnostic(
+                    "ANALOG_COMPILATION_FAILED",
+                    message,
+                )],
+            )
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="mgixlab-ngspice-") as temp:
+                temp_dir = Path(temp)
+                netlist_path = temp_dir / "experiment.cir"
+                netlist_path.write_text(netlist, encoding="utf-8")
+
+                try:
+                    completed = subprocess.run(
+                        [self.executable, "-b", str(netlist_path)],
+                        capture_output=True,
+                        text=True,
+                        timeout=self.timeout_seconds,
+                        check=False,
+                        cwd=temp,
+                    )
+                except subprocess.TimeoutExpired as exc:
+                    raw = (exc.stdout or "") + (exc.stderr or "")
+                    if isinstance(raw, bytes):
+                        raw = raw.decode(errors="replace")
+                    return self._result(
+                        request,
+                        "NUMERICAL_FAILURE",
+                        [self._diagnostic(
+                            "ENGINE_TIMEOUT",
+                            f"ngspice exceeded the "
+                            f"{self.timeout_seconds}-second timeout.",
+                        )],
+                        raw_output=raw,
+                        metadata={"netlist": netlist},
+                    )
+
+                raw_output = completed.stdout + completed.stderr
+                transient_data = ""
+                if request.analysis_type == "transient":
+                    data_file = temp_dir / data_filename
+                    if data_file.is_file():
+                        transient_data = data_file.read_text(encoding="utf-8")
+
+        except OSError as exc:
+            return self._result(
+                request,
+                "NUMERICAL_FAILURE",
+                [self._diagnostic(
+                    "ENGINE_EXECUTION_FAILED",
+                    str(exc),
+                )],
+                metadata={"netlist": netlist},
+            )
+
+        metadata = {
+            "netlist": netlist,
+            "return_code": completed.returncode,
+            "timeout_seconds": self.timeout_seconds,
+        }
+
+        lowered = raw_output.casefold()
+        failure_patterns = (
+            "error:",
+            "fatal error",
+            "singular matrix",
+            "timestep too small",
+        )
+
+        if completed.returncode != 0 or any(
+            pattern in lowered for pattern in failure_patterns
+        ):
+            return self._result(
+                request,
+                "NUMERICAL_FAILURE",
+                [self._diagnostic(
+                    "ENGINE_SIMULATION_FAILED",
+                    "ngspice reported an execution or numerical failure.",
+                )],
+                raw_output=raw_output,
+                metadata=metadata,
+            )
+
+        if request.analysis_type == "transient":
+            if not transient_data.strip():
+                return self._result(
+                    request,
+                    "NUMERICAL_FAILURE",
+                    [self._diagnostic(
+                        "ENGINE_OUTPUT_INCOMPLETE",
+                        "ngspice did not produce transient waveform data.",
+                    )],
+                    raw_output=raw_output,
+                    metadata=metadata,
+                )
+            series = self._parse_transient_data(transient_data, ir)
+            if not series or not series[0].x:
+                return self._result(
+                    request,
+                    "NUMERICAL_FAILURE",
+                    [self._diagnostic(
+                        "MEASUREMENTS_MISSING",
+                        "ngspice completed but transient waveform points could not be parsed.",
+                    )],
+                    raw_output=raw_output,
+                    metadata=metadata,
+                )
+            final_measurements = [
+                Measurement(
+                    name=s.name,
+                    value=s.y[-1],
+                    unit=s.unit,
+                    location=s.location,
+                )
+                for s in series if s.y
+            ]
+            return self._result(
+                request,
+                "VALID",
+                [self._diagnostic(
+                    "SIMULATION_COMPLETED",
+                    "Transient simulation completed successfully.",
+                    severity="info",
+                )],
+                raw_output=raw_output,
+                measurements=final_measurements,
+                series=series,
+                metadata={
+                    **metadata,
+                    "mcu_telemetry": ir.analysis_settings.get("_mcu_telemetry", {}),
+                    "component_states": (comp_states := compute_component_visual_states(ir, "transient", series=series)),
+                    "simulation_times": comp_states.pop("__simulation_times__", []),
+                    "sample_count": len(series[0].x),
+                    "component_count": len(ir.elements),
+                    "node_count": len(ir.nodes),
+                },
+            )
+
+        if "no. of data rows" not in lowered:
+            return self._result(
+                request,
+                "NUMERICAL_FAILURE",
+                [self._diagnostic(
+                    "ENGINE_OUTPUT_INCOMPLETE",
+                    "ngspice did not report a completed analysis.",
+                )],
+                raw_output=raw_output,
+                metadata=metadata,
+            )
+
+        parsed = self._parse_output(raw_output)
+        measurements = self._map_measurements(ir, parsed)
+
+        expected_nodes = sum(not node.reference for node in ir.nodes)
+        measured_nodes = sum(
+            measurement.name.startswith("node_voltage:")
+            for measurement in measurements
+        )
+
+        if measured_nodes < expected_nodes:
+            return self._result(
+                request,
+                "NUMERICAL_FAILURE",
+                [self._diagnostic(
+                    "MEASUREMENTS_MISSING",
+                    "ngspice completed but some node voltages could not be parsed.",
+                )],
+                raw_output=raw_output,
+                metadata=metadata,
+            )
+
+        return self._result(
+            request,
+            "VALID",
+            [self._diagnostic(
+                "SIMULATION_COMPLETED",
+                "DC operating-point simulation completed successfully.",
+                severity="info",
+            )],
+            raw_output=raw_output,
+            measurements=measurements,
+            metadata={
+                **metadata,
+                "mcu_telemetry": ir.analysis_settings.get("_mcu_telemetry", {}),
+                "component_states": compute_component_visual_states(ir, "dc_operating_point", measurements=measurements, parsed_values=parsed),
+                "parsed_values": parsed,
+                "component_count": len(ir.elements),
+                "node_count": len(ir.nodes),
+            },
+        )

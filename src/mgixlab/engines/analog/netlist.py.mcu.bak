@@ -1,0 +1,165 @@
+import math
+import re
+from pathlib import Path
+
+from mgixlab.ir.analog import AnalogCircuitIR
+
+
+def _numeric_value(value, parameter_name):
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        raise ValueError(f"Invalid numeric value for {parameter_name}: {value!r}")
+    return format(value, ".12g")
+
+
+def _spice_name(instance_id, prefix):
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", instance_id):
+        raise ValueError(f"Invalid SPICE instance ID: {instance_id!r}")
+    return instance_id if instance_id.upper().startswith(prefix) else prefix + instance_id
+
+
+def generate_spice_netlist(
+    ir: AnalogCircuitIR,
+    data_path: str | None = None,
+) -> str:
+    if ir.analysis_type not in {"dc_operating_point", "transient"}:
+        raise ValueError(f"Unsupported netlist analysis: {ir.analysis_type}")
+
+    lines = ["MGIXLAB generated circuit"]
+    used_names = set()
+    used_instance_ids = set()
+    model_cards = []
+
+    for element in ir.elements:
+        prefix = element.element_type.upper()
+        instance_id = element.instance_id
+
+        if instance_id.casefold() in used_instance_ids:
+            raise ValueError(f"Duplicate SPICE element instance ID: {instance_id}")
+        used_instance_ids.add(instance_id.casefold())
+
+        if prefix not in {"R", "V", "I", "C", "L", "D", "Q"}:
+            raise ValueError(f"Unsupported SPICE element type: {prefix}")
+
+        name = _spice_name(instance_id, prefix)
+        if name.upper() in used_names:
+            raise ValueError(f"Duplicate SPICE element name: {name}")
+        used_names.add(name.upper())
+
+        nodes = element.nodes or [element.positive_node, element.negative_node]
+        params = element.parameters
+
+        if prefix == "D":
+            isat = _numeric_value(params["saturation_current"], "saturation_current")
+            emission = _numeric_value(params["emission_coefficient"], "emission_coefficient")
+            if float(isat) <= 0 or float(emission) <= 0:
+                raise ValueError("Diode parameters must be positive.")
+            model_name = "MGIXD_" + re.sub(r"[^A-Za-z0-9_]", "_", instance_id)
+            lines.append(f"{name} {nodes[0]} {nodes[1]} {model_name}")
+            model_cards.append(f".model {model_name} D(Is={isat} N={emission})")
+            continue
+
+        if prefix == "Q":
+            if len(nodes) != 3:
+                raise ValueError("An NPN BJT requires collector, base, and emitter nodes.")
+            isat = _numeric_value(params["saturation_current"], "saturation_current")
+            beta = _numeric_value(params["forward_beta"], "forward_beta")
+            early = _numeric_value(params["early_voltage"], "early_voltage")
+            if min(float(isat), float(beta), float(early)) <= 0:
+                raise ValueError("BJT model parameters must be positive.")
+            model_name = "MGIXQ_" + re.sub(r"[^A-Za-z0-9_]", "_", instance_id)
+            lines.append(f"{name} {nodes[0]} {nodes[1]} {nodes[2]} {model_name}")
+            model_cards.append(
+                f".model {model_name} NPN(Is={isat} Bf={beta} Vaf={early})"
+            )
+            continue
+
+        a, b = nodes[0], nodes[-1]
+        parameter = {
+            "R": "resistance", "V": "voltage", "I": "current",
+            "C": "capacitance", "L": "inductance",
+        }[prefix]
+        value = params[parameter]
+        numeric = _numeric_value(value, parameter)
+
+        if prefix in {"R", "C", "L"} and value <= 0:
+            raise ValueError(f"{parameter.capitalize()} must be positive.")
+
+        if prefix in {"V", "I"}:
+            lines.append(f"{name} {a} {b} DC {numeric}")
+        else:
+            lines.append(f"{name} {a} {b} {numeric}")
+
+    lines.extend(model_cards)
+
+    if ir.analysis_type == "dc_operating_point":
+        requested = [
+            f"print v({node.id})"
+            for node in ir.nodes if not node.reference
+        ]
+
+        for element in ir.elements:
+            prefix = element.element_type.upper()
+            name = _spice_name(element.instance_id, prefix)
+            if prefix == "D":
+                requested.append(f"print @{name}[id]")
+            elif prefix in {"L", "V"}:
+                requested.append(f"print {name}#branch")
+            elif prefix == "Q":
+                requested.extend([
+                    f"print @{name}[ic]",
+                    f"print @{name}[ib]",
+                    f"print @{name}[ie]",
+                ])
+
+        lines.extend([
+            ".control", "set noaskquit", "op", "print all",
+            *requested, "quit", ".endc", ".end",
+        ])
+        return "\n".join(lines) + "\n"
+
+    settings = ir.analysis_settings
+    step = _numeric_value(settings.get("time_step", 1e-4), "time_step")
+    stop = _numeric_value(settings.get("stop_time", 0.1), "stop_time")
+    start = _numeric_value(settings.get("start_time", 0.0), "start_time")
+    maximum = _numeric_value(
+        settings.get("max_time_step", float(step)),
+        "max_time_step",
+    )
+
+    if float(step) <= 0 or float(maximum) <= 0:
+        raise ValueError("Transient time steps must be positive.")
+    if float(stop) <= float(start):
+        raise ValueError("Transient stop_time must exceed start_time.")
+
+    if not data_path:
+        data_path = "mgixlab_transient.dat"
+
+    # Restrict the generated output path to a simple filename.
+    if Path(data_path).name != data_path:
+        raise ValueError("Transient data_path must be a filename, not a path.")
+
+    vectors = [
+        f"v({node.id})" for node in ir.nodes if not node.reference
+    ]
+    if not vectors:
+        raise ValueError("Transient analysis has no non-reference nodes to record.")
+
+    tran_command = f"tran {step} {stop} {start} {maximum}"
+    if not settings.get("initial_conditions", True):
+        tran_command += " uic"
+
+    lines.extend([
+        ".control",
+        "set noaskquit",
+        "set wr_singlescale",
+        tran_command,
+        f"wrdata {data_path} " + " ".join(vectors),
+        "quit",
+        ".endc",
+        ".end",
+    ])
+    return "\n".join(lines) + "\n"

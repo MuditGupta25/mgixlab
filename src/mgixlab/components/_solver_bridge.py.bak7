@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+from mgixlab.components import discover_component_bundles
+
+_SOLVER_MODEL_ALIAS: dict[str, str] = {
+    "driver.l298n": "driver.l298n_module",
+    "ic.l298n": "driver.l298n_module",
+    "display.lcd_16x2": "display.lcd_character",
+    "sensor.distance": "sensor.ultrasonic_hcsr04",
+    "sensor.hc_sr04": "sensor.ultrasonic_hcsr04",
+    "actuator.servo": "actuator.servo_motor",
+    "actuator.buzzer": "audio.buzzer",
+    "actuator.stepper": "actuator.stepper_motor",
+    "switch.pushbutton": "switch.push_button_no",
+    "switch.relay_5v": "switch.relay",
+    "sensor.encoder": "switch.rotary_encoder",
+    "ic.timer_555": "ic.ne555",
+    "timer.ne555": "ic.ne555",
+    "ic.d_flipflop": "digital.d_flipflop",
+    "logic.d_flipflop": "digital.d_flipflop",
+    "source.clock": "digital.clock",
+    "source.dc_supply": "source.voltage_ideal",
+    "source.dc_battery_9v": "source.voltage_ideal",
+    "passive.electrolytic_capacitor": "passive.capacitor",
+    "sensor.photoresistor": "sensor.ldr",
+    "sensor.thermistor": "sensor.ntc_thermistor",
+    "mcu.raspberry_pi": "mcu.raspberry_pi_pico",
+}
+
+_PORT_EQUIV_GROUPS: dict[str, list[list[str]]] = {}
+for _mid, _bundle in discover_component_bundles().items():
+    groups = [[p.id, *p.aliases] for p in _bundle.ports if p.aliases]
+    if groups:
+        _PORT_EQUIV_GROUPS[_mid] = groups
+
+
+def normalize_solver_model_id(model_id: str) -> str:
+    return _SOLVER_MODEL_ALIAS.get(model_id, model_id)
+
+
+def expand_port_aliases(model_id: str, port_nodes: dict[str, str]) -> dict[str, str]:
+    groups = _PORT_EQUIV_GROUPS.get(model_id) or _PORT_EQUIV_GROUPS.get(
+        normalize_solver_model_id(model_id)
+    )
+    if not groups:
+        return port_nodes
+    for group in groups:
+        found = next((port_nodes[k] for k in group if k in port_nodes), None)
+        if found is not None:
+            for k in group:
+                port_nodes.setdefault(k, found)
+    return port_nodes
+
+
+def expand_port_refs(component_models: dict, port_refs: dict[tuple[str, str], int]) -> None:
+    for comp_id, model in list(component_models.items()):
+        groups = _PORT_EQUIV_GROUPS.get(model.id) or _PORT_EQUIV_GROUPS.get(
+            normalize_solver_model_id(model.id)
+        )
+        if not groups:
+            continue
+        for group in groups:
+            found_ref = next((port_refs[(comp_id, k)] for k in group if (comp_id, k) in port_refs), None)
+            if found_ref is not None:
+                for k in group:
+                    port_refs.setdefault((comp_id, k), found_ref)
+
+
+_STANDARD_TERMINAL_GROUPS: list[list[str]] = [
+    ["1", "a"],
+    ["2", "b"],
+    ["positive", "vcc", "a", "pos"],
+    ["negative", "gnd", "b", "neg"],
+    ["anode", "a", "1"],
+    ["cathode", "k", "c", "2"],
+]
+
+
+def get_port_alias_groups(model_id: str, port_ids: list[str]) -> list[list[str]]:
+    groups: list[list[str]] = []
+    explicit = _PORT_EQUIV_GROUPS.get(model_id) or _PORT_EQUIV_GROUPS.get(
+        normalize_solver_model_id(model_id)
+    )
+    if explicit:
+        groups.extend(explicit)
+
+    pset = set(port_ids)
+    norm_id = normalize_solver_model_id(model_id)
+    if norm_id == "passive.potentiometer":
+        for grp in (["1", "a"], ["2", "wiper"], ["3", "b"]):
+            present = [p for p in grp if p in pset]
+            if len(present) > 1:
+                groups.append(present)
+        return groups
+    if norm_id.startswith(("passive.", "source.", "semiconductor.", "instrument.", "sensor.")):
+        for grp in _STANDARD_TERMINAL_GROUPS:
+            present = [p for p in grp if p in pset]
+            if len(present) > 1:
+                groups.append(present)
+    return groups

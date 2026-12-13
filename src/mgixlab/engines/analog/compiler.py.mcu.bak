@@ -1,0 +1,263 @@
+from mgixlab.experiments.schema import Connection, Endpoint, Experiment
+from mgixlab.ir.analog import AnalogCircuitIR, AnalogElement, AnalogNode
+from mgixlab.models.registry import ComponentModelRegistry, create_builtin_registry
+from mgixlab.experiments.breadboard import breadboard_hole_group
+
+
+class UnionFind:
+    def __init__(self):
+        self.parent = {}
+
+    def add(self, item):
+        self.parent.setdefault(item, item)
+
+    def find(self, item):
+        self.add(item)
+        if self.parent[item] != item:
+            self.parent[item] = self.find(self.parent[item])
+        return self.parent[item]
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.parent[rb] = ra
+
+
+def _parameter_values(component, model):
+    values = dict(component.parameters)
+    for definition in model.parameters:
+        if definition.id not in values and definition.default is not None:
+            values[definition.id] = definition.default
+    return values
+
+
+def compile_analog_ir(
+    experiment: Experiment,
+    registry: ComponentModelRegistry | None = None,
+    analysis_type: str = "dc_operating_point",
+    analysis_settings: dict | None = None,
+) -> AnalogCircuitIR:
+    registry = registry or create_builtin_registry()
+
+    if analysis_type not in {"dc_operating_point", "transient"}:
+        raise ValueError(f"Unsupported analog analysis type: {analysis_type}")
+
+    uf = UnionFind()
+    port_refs = {}
+    ground_refs = []
+    component_models = {}
+    component_ports = {}
+    parameter_values = {}
+    breadboard_refs = []
+
+    for component in experiment.components:
+        model = registry.get(component.model_id, component.model_version)
+        if model is None:
+            raise ValueError(f"Unsupported component model: {component.model_id}")
+
+        component_models[component.id] = model
+        parameter_values[component.id] = _parameter_values(component, model)
+
+        # Breadboards are real experiment components, but their holes are
+        # represented by topology endpoints rather than ordinary ports.
+        if model.capabilities.get("physical_fixture"):
+            component_ports[component.id] = []
+            continue
+
+        component_ports[component.id] = component.ports or model.ports
+
+        for port in component_ports[component.id]:
+            if not component.id or not port.id:
+                raise ValueError("Component or port identifier is missing.")
+            ref = f"port:{component.id}:{port.id}"
+            uf.add(ref)
+            port_refs[(component.id, port.id)] = ref
+            if port.properties.get("reference") or model.capabilities.get("reference"):
+                ground_refs.append(ref)
+
+    # Validate mappings and resolve ideal closed switches before node numbering.
+    for component in experiment.components:
+        model = component_models[component.id]
+        caps = model.capabilities
+        if caps.get("physical_fixture") or caps.get("reference"):
+            continue
+        if caps.get("switch_model") == "normally_open":
+            terminals = caps["spice_terminals"]
+            if component.initial_state.get("pressed", False):
+                uf.union(
+                    port_refs[(component.id, terminals[0])],
+                    port_refs[(component.id, terminals[1])],
+                )
+            continue
+        if not caps.get("spice_element") or not caps.get("spice_terminals"):
+            raise ValueError(f"No analog compiler mapping for model: {model.id}")
+
+        values = parameter_values[component.id]
+        if caps.get("potentiometer_model"):
+            if "resistance" not in values:
+                raise ValueError(f"Missing resistance on {component.id}")
+            position = values.get("position", 0.5)
+            if not 0 <= position <= 1:
+                raise ValueError(f"Potentiometer position on {component.id} must be between 0 and 1.")
+            total = values["resistance"]
+            if total <= 0:
+                raise ValueError(f"Potentiometer resistance on {component.id} must be positive.")
+            a = port_refs[(component.id, "a")]
+            w = port_refs[(component.id, "wiper")]
+            b = port_refs[(component.id, "b")]
+            if total * position == 0:
+                uf.union(a, w)
+            if total * (1 - position) == 0:
+                uf.union(w, b)
+
+    for raw_connection in experiment.connections:
+        connection = raw_connection if isinstance(raw_connection, Connection) else Connection.model_validate(raw_connection)
+        if len(connection.endpoints) < 2:
+            raise ValueError(f"Incomplete connection: {connection.id}")
+        refs = []
+        for raw_endpoint in connection.endpoints:
+            endpoint = raw_endpoint if isinstance(raw_endpoint, Endpoint) else Endpoint.model_validate(raw_endpoint)
+            if endpoint.kind == "breadboard_hole":
+                board_id = endpoint.breadboard_id
+                hole_id = endpoint.hole_id
+
+                board_model = component_models.get(board_id)
+
+                if board_model is None:
+                    raise ValueError(
+                        f"Unknown breadboard component: {board_id}"
+                    )
+
+                if (
+                    board_model.id != "physical.breadboard_830"
+                    or not board_model.capabilities.get("physical_fixture")
+                ):
+                    raise ValueError(
+                        f"Component {board_id} is not a supported breadboard."
+                    )
+
+                if not hole_id:
+                    raise ValueError(
+                        f"Breadboard hole identifier is missing on {board_id}."
+                    )
+
+                try:
+                    group = breadboard_hole_group(hole_id)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Invalid hole {hole_id!r} on breadboard {board_id}."
+                    ) from exc
+
+                ref = f"breadboard:{board_id}:{group}"
+                uf.add(ref)
+                breadboard_refs.append(ref)
+                refs.append(ref)
+                continue
+
+            if endpoint.kind != "port":
+                raise ValueError(f"Unsupported endpoint kind: {endpoint.kind}")
+
+            key = (endpoint.component_id, endpoint.port_id)
+            ref = port_refs.get(key)
+            if ref is None:
+                raise ValueError(f"Unknown endpoint: {key}")
+            refs.append(ref)
+        for ref in refs[1:]:
+            uf.union(refs[0], ref)
+
+    if not ground_refs:
+        raise ValueError("No electrical reference node is defined.")
+    for ref in ground_refs[1:]:
+        uf.union(ground_refs[0], ref)
+
+    reference_root = uf.find(ground_refs[0])
+    all_refs = list(port_refs.values()) + breadboard_refs
+    roots = sorted({uf.find(ref) for ref in all_refs})
+    node_names = {}
+    next_node = 1
+    for root in roots:
+        if root == reference_root:
+            node_names[root] = "0"
+        else:
+            node_names[root] = f"n{next_node}"
+            next_node += 1
+
+    elements = []
+
+    def add_element(component, model, element_type, terminal_ids, params, suffix=""):
+        nodes = [
+            node_names[uf.find(port_refs[(component.id, terminal)])]
+            for terminal in terminal_ids
+        ]
+        if len(set(nodes)) != len(nodes):
+            raise ValueError(
+                f"Two or more terminals of {component.id} are connected to the same node."
+            )
+        elements.append(AnalogElement(
+            instance_id=component.id + suffix,
+            model_id=model.id,
+            element_type=element_type,
+            positive_node=nodes[0],
+            negative_node=nodes[-1],
+            nodes=nodes,
+            parameters=params,
+        ))
+
+    for component in experiment.components:
+        model = component_models[component.id]
+        caps = model.capabilities
+        values = parameter_values[component.id]
+
+        if (
+            caps.get("reference")
+            or caps.get("switch_model")
+            or caps.get("physical_fixture")
+        ):
+            continue
+
+        if caps.get("potentiometer_model"):
+            total = values["resistance"]
+            position = values.get("position", 0.5)
+            r_aw = total * position
+            r_wb = total * (1 - position)
+            if r_aw > 0:
+                add_element(component, model, "R", ["a", "wiper"],
+                            {"resistance": r_aw}, "_AW")
+            if r_wb > 0:
+                add_element(component, model, "R", ["wiper", "b"],
+                            {"resistance": r_wb}, "_WB")
+            continue
+
+        terminals = caps["spice_terminals"]
+        params = {}
+        if caps.get("spice_diode_model"):
+            for key in ("saturation_current", "emission_coefficient"):
+                if key not in values:
+                    raise ValueError(f"Missing {key} on {component.id}")
+                params[key] = values[key]
+        elif caps.get("spice_bjt_model"):
+            for key in ("saturation_current", "forward_beta", "early_voltage"):
+                if key not in values:
+                    raise ValueError(f"Missing {key} on {component.id}")
+                params[key] = values[key]
+        elif caps.get("spice_parameter"):
+            key = caps["spice_parameter"]
+            if key not in values:
+                raise ValueError(f"Missing {key} on {component.id}")
+            params[key] = values[key]
+
+        add_element(component, model, caps["spice_element"], terminals, params)
+
+    if not elements:
+        raise ValueError("No supported analog elements were found.")
+
+    return AnalogCircuitIR(
+        nodes=[
+            AnalogNode(id=node_names[root], reference=(root == reference_root))
+            for root in roots
+        ],
+        elements=elements,
+        reference_node="0",
+        analysis_type=analysis_type,
+        analysis_settings=dict(analysis_settings or {}),
+    )

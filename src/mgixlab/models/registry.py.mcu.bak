@@ -1,0 +1,497 @@
+from mgixlab.models.definitions import (
+    ComponentModelDefinition,
+    ParameterDefinition,
+    PortDefinition,
+)
+
+
+class ComponentModelRegistry:
+    """In-memory, version-aware component model registry."""
+
+    def __init__(self):
+        self._models = {}
+
+    def register(self, model):
+        key = (model.id, model.version)
+        if key in self._models:
+            raise ValueError(f"Model already registered: {key}")
+        self._models[key] = model
+
+    def get(self, model_id, version=None):
+        if model_id is None:
+            return None
+        if version is not None:
+            return self._models.get((model_id, version))
+        matches = [
+            model for (mid, _), model in self._models.items()
+            if mid == model_id
+        ]
+        return sorted(matches, key=lambda item: item.version)[-1] if matches else None
+
+    def all(self):
+        return list(self._models.values())
+
+    def __len__(self):
+        return len(self._models)
+
+
+def _port(port_id, name, domain="electrical", **properties):
+    return PortDefinition(
+        id=port_id,
+        name=name,
+        domain=domain,
+        properties=properties,
+    )
+
+
+def _parameter(
+    parameter_id, unit, description, constraints=None,
+    default=None, required=True,
+):
+    return ParameterDefinition(
+        id=parameter_id,
+        data_type="number",
+        unit=unit,
+        default=default,
+        required=required,
+        description=description,
+        constraints=constraints or {},
+    )
+
+
+def _model(
+    model_id, name, category, ports, parameters=None,
+    analyses=None, capabilities=None, description="",
+):
+    return ComponentModelDefinition(
+        id=model_id,
+        name=name,
+        category=category,
+        description=description,
+        ports=ports,
+        parameters=parameters or [],
+        supported_analyses=analyses or [],
+        capabilities=capabilities or {},
+    )
+
+
+def create_builtin_registry():
+    registry = ComponentModelRegistry()
+
+    electrical = lambda a="a", b="b": [
+        _port(a, "Terminal A"), _port(b, "Terminal B")
+    ]
+
+    # SPICE-supported passive components.
+    registry.register(_model(
+        "passive.resistor", "Resistor", "passive", electrical(),
+        [_parameter("resistance", "ohm", "Resistance", {"minimum_exclusive": 0})],
+        ["dc_operating_point"],
+        {"linear": True, "spice_element": "R", "spice_terminals": ["a", "b"],
+         "spice_parameter": "resistance"},
+        "Ideal linear resistor.",
+    ))
+
+    registry.register(_model(
+        "passive.capacitor", "Capacitor", "passive", electrical(),
+        [_parameter("capacitance", "F", "Capacitance", {"minimum_exclusive": 0})],
+        ["dc_operating_point"],
+        {"linear": True, "spice_element": "C", "spice_terminals": ["a", "b"],
+         "spice_parameter": "capacitance"},
+        "Ideal capacitor.",
+    ))
+
+    registry.register(_model(
+        "passive.inductor", "Inductor", "passive", electrical(),
+        [_parameter("inductance", "H", "Inductance", {"minimum_exclusive": 0})],
+        ["dc_operating_point"],
+        {"linear": True, "spice_element": "L", "spice_terminals": ["a", "b"],
+         "spice_parameter": "inductance"},
+        "Ideal inductor.",
+    ))
+
+    # Independent sources.
+    registry.register(_model(
+        "source.voltage_ideal", "Ideal Voltage Source", "source",
+        [_port("positive", "Positive"), _port("negative", "Negative")],
+        [_parameter("voltage", "V", "DC voltage")],
+        ["dc_operating_point"],
+        {"spice_element": "V", "spice_terminals": ["positive", "negative"],
+         "spice_parameter": "voltage"},
+    ))
+
+    registry.register(_model(
+        "source.current_ideal", "Ideal Current Source", "source",
+        [_port("positive", "Positive"), _port("negative", "Negative")],
+        [_parameter("current", "A", "DC current")],
+        ["dc_operating_point"],
+        {"spice_element": "I", "spice_terminals": ["positive", "negative"],
+         "spice_parameter": "current"},
+    ))
+
+    # Semiconductor diode. The model card is generated per instance.
+    registry.register(_model(
+        "semiconductor.diode", "Diode", "semiconductor",
+        [_port("anode", "Anode"), _port("cathode", "Cathode")],
+        [
+            _parameter("saturation_current", "A", "Reverse saturation current",
+                       {"minimum_exclusive": 0}),
+            _parameter("emission_coefficient", "", "Emission coefficient",
+                       {"minimum_exclusive": 0}),
+        ],
+        ["dc_operating_point"],
+        {"spice_element": "D", "spice_terminals": ["anode", "cathode"],
+         "spice_diode_model": True},
+    ))
+
+    # LED: electrically represented by a nonlinear diode model.
+    registry.register(_model(
+        "semiconductor.led", "LED", "semiconductor",
+        [_port("anode", "Anode"), _port("cathode", "Cathode")],
+        [
+            _parameter(
+                "saturation_current", "A", "Reverse saturation current",
+                {"minimum_exclusive": 0}, 1e-20, False,
+            ),
+            _parameter(
+                "emission_coefficient", "", "Emission coefficient",
+                {"minimum_exclusive": 0}, 2.0, False,
+            ),
+        ],
+        ["dc_operating_point"],
+        {
+            "spice_element": "D",
+            "spice_terminals": ["anode", "cathode"],
+            "spice_diode_model": True,
+            "led_model": True,
+        },
+        "Electrical LED model using a Shockley diode approximation.",
+    ))
+
+    # Potentiometer: two resistive sections with a shared wiper.
+    registry.register(_model(
+        "passive.potentiometer", "Potentiometer", "passive",
+        [
+            _port("a", "Terminal A"),
+            _port("wiper", "Wiper"),
+            _port("b", "Terminal B"),
+        ],
+        [
+            _parameter(
+                "resistance", "ohm", "Total end-to-end resistance",
+                {"minimum_exclusive": 0},
+            ),
+            _parameter(
+                "position", "", "Wiper position from A (0) to B (1)",
+                {"minimum": 0, "maximum": 1}, 0.5, False,
+            ),
+        ],
+        ["dc_operating_point"],
+        {
+            "spice_element": "POT",
+            "spice_terminals": ["a", "wiper", "b"],
+            "potentiometer_model": True,
+        },
+        "Ideal three-terminal potentiometer.",
+    ))
+
+    # NPN transistor: collector, base, and emitter.
+    registry.register(_model(
+        "semiconductor.bjt_npn", "NPN BJT", "semiconductor",
+        [
+            _port("collector", "Collector"),
+            _port("base", "Base"),
+            _port("emitter", "Emitter"),
+        ],
+        [
+            _parameter(
+                "saturation_current", "A", "Junction saturation current",
+                {"minimum_exclusive": 0}, 1e-16, False,
+            ),
+            _parameter(
+                "forward_beta", "", "Forward current gain",
+                {"minimum_exclusive": 0}, 100.0, False,
+            ),
+            _parameter(
+                "early_voltage", "V", "Forward Early voltage",
+                {"minimum_exclusive": 0}, 100.0, False,
+            ),
+        ],
+        ["dc_operating_point"],
+        {
+            "spice_element": "Q",
+            "spice_terminals": ["collector", "base", "emitter"],
+            "spice_bjt_model": "NPN",
+        },
+        "NPN bipolar junction transistor using an ngspice model.",
+    ))
+
+    # Normally-open push button. Its state is selected for each simulation.
+    registry.register(_model(
+        "switch.push_button_no", "Push Button (Normally Open)", "switch",
+        [_port("a", "Terminal A"), _port("b", "Terminal B")],
+        analyses=["dc_operating_point"],
+        capabilities={
+            "switch_model": "normally_open",
+            "spice_element": "SWITCH",
+            "spice_terminals": ["a", "b"],
+        },
+        description="Ideal normally-open push button.",
+    ))
+
+    # Physical fixture: its holes and internal connections are handled by
+    # topology resolution, not by an electrical SPICE element.
+    registry.register(_model(
+        "physical.breadboard_830", "830-Point Breadboard", "physical",
+        [],
+        analyses=["dc_operating_point"],
+        capabilities={
+            "domain": "electrical",
+            "physical_fixture": True,
+            "breadboard_layout": "830_point",
+        },
+        description="830-point solderless breadboard physical fixture.",
+    ))
+
+    # Electrical reference.
+    registry.register(_model(
+        "reference.electrical_ground", "Electrical Ground", "reference",
+        [_port("gnd", "Ground", reference=True)],
+        analyses=["dc_operating_point"],
+        capabilities={"reference": True},
+        description="Electrical reference node.",
+    ))
+
+    # Additional catalogue: these are representable, but deliberately
+    # have no SPICE mapping yet. The analysis planner must not claim support.
+    catalogue = [
+        ("passive.transformer", "Ideal Transformer", "passive",
+         [("p1", "Primary 1"), ("p2", "Primary 2"),
+          ("s1", "Secondary 1"), ("s2", "Secondary 2")]),
+        ("semiconductor.zener_diode", "Zener Diode", "semiconductor",
+         [("anode", "Anode"), ("cathode", "Cathode")]),
+        ("semiconductor.bjt_pnp", "PNP BJT", "semiconductor",
+         [("collector", "Collector"), ("base", "Base"), ("emitter", "Emitter")]),
+        ("semiconductor.mosfet_n", "N-channel MOSFET", "semiconductor",
+         [("drain", "Drain"), ("gate", "Gate"), ("source", "Source")]),
+        ("semiconductor.mosfet_p", "P-channel MOSFET", "semiconductor",
+         [("drain", "Drain"), ("gate", "Gate"), ("source", "Source")]),
+        ("semiconductor.opamp_ideal", "Ideal Op-Amp", "semiconductor",
+         [("non_inverting", "+ Input"), ("inverting", "- Input"),
+          ("positive_supply", "+ Supply"), ("negative_supply", "- Supply"),
+          ("output", "Output")]),
+        ("switch.spst", "SPST Switch", "switch",
+         [("a", "Terminal A"), ("b", "Terminal B")]),
+        ("switch.spdt", "SPDT Switch", "switch",
+         [("common", "Common"), ("a", "Terminal A"), ("b", "Terminal B")]),
+        ("sensor.analog", "Analog Sensor", "sensor",
+         [("supply", "Supply"), ("ground", "Ground"), ("output", "Output")]),
+        ("sensor.temperature", "Temperature Sensor", "sensor",
+         [("supply", "Supply"), ("ground", "Ground"), ("output", "Output")]),
+        ("sensor.light", "Light Sensor", "sensor",
+         [("supply", "Supply"), ("ground", "Ground"), ("output", "Output")]),
+        ("sensor.distance", "Distance Sensor", "sensor",
+         [("supply", "Supply"), ("ground", "Ground"), ("output", "Output")]),
+        ("actuator.servo", "Servo Motor", "actuator",
+         [("power", "Power"), ("ground", "Ground"), ("signal", "Signal")]),
+        ("actuator.stepper_motor", "Stepper Motor", "actuator",
+         [("a1", "A1"), ("a2", "A2"), ("b1", "B1"), ("b2", "B2")]),
+        ("mechanical.mass", "Mass", "mechanical",
+         [("mechanical", "Mechanical Port")]),
+        ("mechanical.spring", "Spring", "mechanical",
+         [("a", "Port A"), ("b", "Port B")]),
+        ("mechanical.damper", "Damper", "mechanical",
+         [("a", "Port A"), ("b", "Port B")]),
+        ("mechanical.force_source", "Force Source", "mechanical",
+         [("a", "Port A"), ("b", "Port B")]),
+        ("digital.logic_gate", "Logic Gate", "digital",
+         [("a", "Input A"), ("b", "Input B"), ("y", "Output")]),
+        ("digital.d_flipflop", "D Flip-Flop", "digital",
+         [("d", "Data"), ("clk", "Clock"), ("q", "Q"), ("qn", "Not Q")]),
+        ("digital.clock", "Digital Clock", "digital",
+         [("out", "Output")]),
+        ("interface.adc", "Analog-to-Digital Converter", "interface",
+         [("analog_in", "Analog Input"), ("digital_out", "Digital Output")]),
+        ("interface.dac", "Digital-to-Analog Converter", "interface",
+         [("digital_in", "Digital Input"), ("analog_out", "Analog Output")]),
+        ("display.seven_segment", "Seven-Segment Display", "display",
+         [(f"d{i}", f"Segment {i}") for i in "abcdefg"]),
+        ("display.lcd_character", "Character LCD", "display",
+         [("vcc", "VCC"), ("gnd", "GND"), ("data", "Data"), ("control", "Control")]),
+        ("memory.ram", "RAM", "memory",
+         [("data", "Data"), ("address", "Address"), ("control", "Control")]),
+        ("communication.uart", "UART Interface", "communication",
+         [("tx", "Transmit"), ("rx", "Receive"), ("gnd", "Ground")]),
+        ("rf.antenna", "Antenna", "rf",
+         [("feed", "Feed"), ("ground", "Ground")]),
+        ("instrument.voltmeter", "Voltmeter", "instrument",
+         [("positive", "Positive"), ("negative", "Negative")]),
+        ("instrument.ammeter", "Ammeter", "instrument",
+         [("a", "Terminal A"), ("b", "Terminal B")]),
+    ]
+
+    for model_id, name, category, port_specs in catalogue:
+        domain = "mechanical" if category == "mechanical" else (
+            "digital" if category in ("digital", "memory", "communication") else
+            "rf" if category == "rf" else "electrical"
+        )
+        ports = [_port(pid, pname, domain) for pid, pname in port_specs]
+        registry.register(_model(
+            model_id, name, category, ports,
+            description=f"{name} component model. Library representation; simulation backend pending.",
+            capabilities={"domain": domain, "catalogue_only": True},
+        ))
+
+
+    # MGIXLAB_ACTIVE_SEVEN_COMPONENTS
+    # Explicit electrical definitions for the seven new simulator components.
+    active_models = [
+        _model(
+            "sensor.ldr", "Light Dependent Resistor", "sensor",
+            [_port("1", "Terminal 1"), _port("2", "Terminal 2")],
+            [
+                _parameter("reference_resistance", "ohm", "Resistance at reference illumination", default=50000),
+                _parameter("reference_illuminance", "lux", "Reference illumination", default=10),
+                _parameter("illumination", "lux", "Incident illumination", default=10),
+                _parameter("gamma", "", "Illumination response exponent", default=0.7),
+            ],
+            analyses=["dc_operating_point", "transient"],
+            capabilities={"domain": "analog", "spice_element": "R", "spice_terminals": ["1", "2"], "behavior": "ldr"},
+            description="Illumination-dependent resistor using R = Rref * (Lref/L)^gamma.",
+        ),
+        _model(
+            "sensor.ntc_thermistor", "NTC Thermistor", "sensor",
+            [_port("1", "Terminal 1"), _port("2", "Terminal 2")],
+            [
+                _parameter("resistance_25", "ohm", "Resistance at 25 C", default=10000),
+                _parameter("beta", "K", "Beta coefficient", default=3950),
+                _parameter("temperature", "degC", "Ambient temperature", default=25),
+            ],
+            analyses=["dc_operating_point", "transient"],
+            capabilities={"domain": "analog", "spice_element": "R", "spice_terminals": ["1", "2"], "behavior": "ntc"},
+            description="Beta-equation NTC thermistor model.",
+        ),
+        _model(
+            "sensor.photodiode", "Photodiode", "sensor",
+            [_port("anode", "Anode"), _port("cathode", "Cathode")],
+            [
+                _parameter("saturation_current", "A", "Diode saturation current", default=1e-12),
+                _parameter("emission_coefficient", "", "Emission coefficient", default=1.0),
+                _parameter("photocurrent", "A", "Illumination-generated photocurrent", default=1e-6),
+            ],
+            analyses=["dc_operating_point", "transient"],
+            capabilities={"domain": "analog", "behavior": "photodiode"},
+            description="Diode junction with illumination-generated photocurrent.",
+        ),
+        _model(
+            "semiconductor.mosfet_n", "N-channel MOSFET", "semiconductor",
+            [_port("drain", "Drain"), _port("gate", "Gate"), _port("source", "Source")],
+            [
+                _parameter("vto", "V", "Threshold voltage", default=2.0),
+                _parameter("kp", "A/V2", "Transconductance parameter", default=0.001),
+                _parameter("lambda", "1/V", "Channel-length modulation", default=0.0),
+            ],
+            analyses=["dc_operating_point", "transient"],
+            capabilities={"domain": "analog", "behavior": "mosfet_n"},
+            description="Three-terminal NMOS; body is internally tied to source.",
+        ),
+        _model(
+            "semiconductor.mosfet_p", "P-channel MOSFET", "semiconductor",
+            [_port("drain", "Drain"), _port("gate", "Gate"), _port("source", "Source")],
+            [
+                _parameter("vto", "V", "Threshold voltage magnitude", default=-2.0),
+                _parameter("kp", "A/V2", "Transconductance parameter", default=0.001),
+                _parameter("lambda", "1/V", "Channel-length modulation", default=0.0),
+            ],
+            analyses=["dc_operating_point", "transient"],
+            capabilities={"domain": "analog", "behavior": "mosfet_p"},
+            description="Three-terminal PMOS; body is internally tied to source.",
+        ),
+        _model(
+            "semiconductor.opamp_ideal", "Operational Amplifier", "semiconductor",
+            [
+                _port("non_inverting", "Non-inverting input"),
+                _port("inverting", "Inverting input"),
+                _port("positive_supply", "Positive supply"),
+                _port("negative_supply", "Negative supply"),
+                _port("output", "Output"),
+            ],
+            [
+                _parameter("gain", "", "Open-loop voltage gain", default=100000),
+                _parameter("input_resistance", "ohm", "Differential input resistance", default=1e12),
+                _parameter("output_resistance", "ohm", "Output resistance", default=10),
+            ],
+            analyses=["dc_operating_point", "transient", "ac_sweep"],
+            capabilities={"domain": "analog", "behavior": "opamp"},
+            description="High-gain operational amplifier with explicit supply terminals.",
+        ),
+        _model(
+            "timer.ne555", "555 Timer", "timer",
+            [
+                _port("ground", "Ground"),
+                _port("trigger", "Trigger"),
+                _port("output", "Output"),
+                _port("reset", "Reset"),
+                _port("control", "Control"),
+                _port("threshold", "Threshold"),
+                _port("discharge", "Discharge"),
+                _port("vcc", "Supply"),
+            ],
+            [
+                _parameter("high_output", "V", "High output level", default=5),
+                _parameter("low_output", "V", "Low output level", default=0),
+            ],
+            analyses=["dc_operating_point", "transient"],
+            capabilities={"domain": "analog", "behavior": "555_timer"},
+            description="Eight-pin 555 timer model; transient latch behavior requires timer backend support.",
+        ),
+    ]
+
+    for model in active_models:
+        registry._models.pop((model.id, model.version), None)
+        registry.register(model)
+
+
+    # MGIXLAB_SPRITE_AND_ACTUATOR_MODELS
+    sprite_models = [
+        _model(
+            "passive.ceramic_capacitor", "Ceramic Capacitor", "passive",
+            [_port("a", "Terminal A"), _port("b", "Terminal B")],
+            [_parameter("capacitance", "F", "Capacitance", {"minimum_exclusive": 0}, 1e-7)],
+            ["dc_operating_point", "transient"],
+            {"linear": True, "spice_element": "C", "spice_terminals": ["a", "b"], "spice_parameter": "capacitance"},
+            "Non-polarized ceramic disc capacitor.",
+        ),
+        _model(
+            "actuator.dc_motor", "DC Motor", "actuator",
+            [_port("positive", "Positive"), _port("negative", "Negative")],
+            [
+                _parameter("resistance", "ohm", "Armature resistance", {"minimum_exclusive": 0}, 12.0),
+                _parameter("inductance", "H", "Armature inductance", {"minimum_exclusive": 0}, 0.002),
+            ],
+            ["dc_operating_point", "transient"],
+            {"spice_element": "R", "spice_terminals": ["positive", "negative"], "spice_parameter": "resistance"},
+            "Brushed DC motor electrical armature model.",
+        ),
+        _model(
+            "audio.buzzer", "Piezo Buzzer", "audio",
+            [_port("positive", "Positive"), _port("negative", "Negative")],
+            [_parameter("resistance", "ohm", "Coil/transducer impedance", {"minimum_exclusive": 0}, 100.0)],
+            ["dc_operating_point", "transient"],
+            {"spice_element": "R", "spice_terminals": ["positive", "negative"], "spice_parameter": "resistance"},
+            "Active DC buzzer electrical load model.",
+        ),
+        _model(
+            "switch.slide", "Slide Switch (SPDT)", "switch",
+            [_port("common", "Common"), _port("a", "Terminal A"), _port("b", "Terminal B")],
+            [],
+            ["dc_operating_point"],
+            {"domain": "electrical", "catalogue_only": True},
+            "Three-terminal SPDT slide switch.",
+        ),
+    ]
+    for model in sprite_models:
+        registry._models.pop((model.id, model.version), None)
+        registry.register(model)
+
+    return registry

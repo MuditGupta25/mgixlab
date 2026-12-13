@@ -1,0 +1,60 @@
+# Python & local environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.spec
+build/
+dist/
+
+# Node & Tauri build caches
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/src-tauri/target/
+frontend/src-tauri/binaries/
+*.backup
+
+# Local snapshots & OS files
+checkpoints/
+.sim_backups/
+.DS_Store
+Thumbs.db
+
+# Secrets, credentials & local databases (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.db
+*.sqlite
+*.sqlite3
+*secret*
+*credential*
+
+# Installed dependencies & build artifacts (NEVER commit)
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.spec
+build/
+dist/
+target/
+binaries/
+*.deb
+*.AppImage
+*.exe
+*.msi
+*.dmg
+*.backup
+
+# Local snapshots & OS files
+checkpoints/
+.sim_backups/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1 @@
+"""MGIXLAB local application API."""

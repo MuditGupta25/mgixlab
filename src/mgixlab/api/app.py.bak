@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import ValidationError
+
+from mgixlab.analysis.structural import analyze_experiment
+from mgixlab.engines.analog.ngspice import NgspiceEngine
+from mgixlab.engines.contracts import SimulationRequest
+from mgixlab.experiments.schema import Experiment
+from mgixlab.models.registry import create_builtin_registry
+
+
+registry = create_builtin_registry()
+engine = NgspiceEngine()
+
+app = FastAPI(
+    title="MGIXLAB API",
+    description="Local-first unified electronics and mechatronics simulator",
+    version="0.1.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def parse_experiment(payload: dict[str, Any]) -> Experiment:
+    try:
+        return Experiment.model_validate(payload)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=exc.errors(include_url=False),
+        ) from exc
+
+
+def json_model(value: Any) -> Any:
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    if isinstance(value, list):
+        return [json_model(item) for item in value]
+    if isinstance(value, dict):
+        return {key: json_model(item) for key, item in value.items()}
+    return value
+
+
+@app.get("/api/health")
+def health():
+    return {
+        "status": "ok",
+        "application": "MGIXLAB",
+        "engine": engine.engine_id,
+        "engine_version": engine.engine_version,
+    }
+
+
+@app.get("/api/models")
+def list_models():
+    return {
+        "count": len(registry),
+        "models": [json_model(model) for model in registry.all()],
+    }
+
+
+@app.get("/api/examples/dc-resistor")
+def get_dc_example():
+    path = Path(__file__).resolve().parents[3] / "examples" / "dc_resistor_grounded.json"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Example experiment not found.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@app.post("/api/experiments/inspect")
+def inspect_experiment(payload: dict[str, Any]):
+    experiment = parse_experiment(payload)
+    report = analyze_experiment(experiment, registry)
+
+    return {
+        "experiment_id": experiment.id,
+        "experiment_name": experiment.name,
+        "component_count": len(experiment.components),
+        "connection_count": len(experiment.connections),
+        "analysis": json_model(report),
+        "simulation_executed": False,
+    }
+
+
+@app.post("/api/simulate")
+def simulate(payload: dict[str, Any]):
+    experiment_payload = payload.get("experiment")
+    analysis_type = payload.get("analysis_type", "dc_operating_point")
+
+    if not isinstance(experiment_payload, dict):
+        raise HTTPException(
+            status_code=422,
+            detail="'experiment' must be a JSON object.",
+        )
+
+    if not isinstance(analysis_type, str) or not analysis_type.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="'analysis_type' must be a non-empty string.",
+        )
+
+    experiment = parse_experiment(experiment_payload)
+
+    report = analyze_experiment(experiment, registry)
+    report_data = json_model(report)
+
+    if getattr(report, "status", None) == "INVALID_CIRCUIT":
+        return {
+            "status": "INVALID_CIRCUIT",
+            "analysis": report_data,
+            "simulation_executed": False,
+            "measurements": [],
+        }
+
+    request = SimulationRequest(
+        experiment_id=experiment.id,
+        analysis_type=analysis_type,
+        experiment=experiment,
+    )
+
+    result = engine.execute(request)
+    return {
+        "status": result.status,
+        "analysis": report_data,
+        "simulation_executed": True,
+        "result": json_model(result),
+    }
