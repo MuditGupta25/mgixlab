@@ -74,6 +74,81 @@ jobs:
             npx tauri build
           fi
 
+      - name: Package Windows MSIX for Microsoft Store
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $releaseDir = "frontend/src-tauri/target/release"
+          $iconsDir = "frontend/src-tauri/icons"
+          $stageDir = "$releaseDir/msix-staging"
+          $msixOutDir = "$releaseDir/bundle/msix"
+          New-Item -ItemType Directory -Force -Path "$stageDir/Assets", $msixOutDir | Out-Null
+          Copy-Item "$releaseDir/*.exe" -Destination $stageDir -Force
+          Get-ChildItem "$releaseDir/*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination $stageDir -Force
+          $skipDirs = @("build", "deps", "examples", "incremental", ".fingerprint", "nsis", "wix", "bundle", "msix-staging")
+          Get-ChildItem -Path $releaseDir -Directory | Where-Object { $skipDirs -notcontains $_.Name } | ForEach-Object {
+            Copy-Item $_.FullName -Destination "$stageDir/$($_.Name)" -Recurse -Force
+          }
+          $mainExe = Get-ChildItem "$stageDir/*.exe" | Where-Object { $_.Name -notlike "*server*" } | Select-Object -First 1 -ExpandProperty Name
+          if (-not $mainExe) { throw "Main executable not found in $stageDir" }
+          Add-Type -AssemblyName System.Drawing
+          function Ensure-Png($targetPath, $preferredSource, $fallbackSource, $width, $height) {
+            $src = if (Test-Path $preferredSource) { $preferredSource } else { $fallbackSource }
+            $img = [System.Drawing.Image]::FromFile((Resolve-Path $src))
+            $bmp = New-Object System.Drawing.Bitmap($width, $height)
+            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            $gfx.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $gfx.DrawImage($img, 0, 0, $width, $height)
+            $bmp.Save($targetPath, [System.Drawing.Imaging.ImageFormat]::Png)
+            $gfx.Dispose(); $bmp.Dispose(); $img.Dispose()
+          }
+          $fallbackIcon = Get-ChildItem "$iconsDir/*.png" | Sort-Object Length -Descending | Select-Object -First 1 -ExpandProperty FullName
+          Ensure-Png "$stageDir/Assets/StoreLogo.png" "$iconsDir/StoreLogo.png" $fallbackIcon 50 50
+          Ensure-Png "$stageDir/Assets/Square44x44Logo.png" "$iconsDir/Square44x44Logo.png" $fallbackIcon 44 44
+          Ensure-Png "$stageDir/Assets/Square150x150Logo.png" "$iconsDir/Square150x150Logo.png" $fallbackIcon 150 150
+          $manifest = @"
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+  <Identity
+    Name="mgmudit.MGIXLAB"
+    Publisher="CN=CEA828F9-4D72-4373-AB84-813D9FD0A479"
+    Version="0.1.0.0"
+    ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>MGIXLAB</DisplayName>
+    <PublisherDisplayName>mgmudit</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Applications>
+    <Application Id="App" Executable="$mainExe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="MGIXLAB"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png"
+        Description="MGIXLAB Multi-MCU and SPICE Simulation Studio"
+        BackgroundColor="transparent" />
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>
+"@
+          [System.IO.File]::WriteAllText("$stageDir/AppxManifest.xml", $manifest, [System.Text.UTF8Encoding]::new($false))
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $makeappx) { throw "makeappx.exe not found on runner" }
+          & $makeappx pack /d $stageDir /p "$msixOutDir/MGIXLAB_0.1.0_x64.msix" /o
       - name: Upload verified installers as artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -82,6 +157,7 @@ jobs:
             frontend/src-tauri/target/release/bundle/deb/*.deb
             frontend/src-tauri/target/release/bundle/nsis/*.exe
             frontend/src-tauri/target/release/bundle/msi/*.msi
+            frontend/src-tauri/target/release/bundle/msix/*.msix
             frontend/src-tauri/target/release/bundle/dmg/*.dmg
 
       - name: Publish to GitHub Release on version tags
@@ -92,4 +168,5 @@ jobs:
             frontend/src-tauri/target/release/bundle/deb/*.deb
             frontend/src-tauri/target/release/bundle/nsis/*.exe
             frontend/src-tauri/target/release/bundle/msi/*.msi
+            frontend/src-tauri/target/release/bundle/msix/*.msix
             frontend/src-tauri/target/release/bundle/dmg/*.dmg
