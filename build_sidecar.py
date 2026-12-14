@@ -274,6 +274,33 @@ def verify_simulation(binary_path: Path):
                 sim_result = json.loads(sim_resp.read().decode("utf-8"))
                 assert sim_result, "Simulation returned empty payload"
                 print(f"SELF-TEST PASSED on {base_url}: /api/health=200 and POST /api/simulate=200")
+                modular_payload = {
+                    "experiment": {
+                        "schema_version": "1.0",
+                        "id": "dc-supply-modular-check",
+                        "name": "Modular DC Supply + Numeric Port Alias Check",
+                        "components": [
+                            {"id": "V1", "model_id": "source.dc_supply", "model_version": "1.0", "parameters": {"voltage": 5}},
+                            {"id": "R1", "model_id": "passive.resistor", "model_version": "1.0", "parameters": {"resistance": 1000}},
+                            {"id": "GND", "model_id": "reference.electrical_ground", "model_version": "1.0"},
+                        ],
+                        "connections": [
+                            {"id": "c1", "endpoints": [{"kind": "port", "component_id": "V1", "port_id": "positive"}, {"kind": "port", "component_id": "R1", "port_id": "1"}]},
+                            {"id": "c2", "endpoints": [{"kind": "port", "component_id": "V1", "port_id": "negative"}, {"kind": "port", "component_id": "GND", "port_id": "gnd"}]},
+                            {"id": "c3", "endpoints": [{"kind": "port", "component_id": "R1", "port_id": "2"}, {"kind": "port", "component_id": "GND", "port_id": "gnd"}]},
+                        ],
+                        "analyses": [{"type": "dc_operating_point"}],
+                    }
+                }
+                req2 = urllib.request.Request(
+                    f"{base_url}/api/simulate",
+                    data=json.dumps(modular_payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req2, timeout=15) as sim_resp2:
+                    assert sim_resp2.status == 200, f"Modular simulation returned HTTP {sim_resp2.status}"
+                    print(f"MODULAR BUNDLE SELF-TEST PASSED on {base_url}: source.dc_supply + numeric port aliases=200")
         except urllib.error.HTTPError as e:
             err_detail = e.read().decode("utf-8", errors="ignore")
             raise RuntimeError(f"POST /api/simulate failed HTTP {e.code}:\n{err_detail}") from e
