@@ -111,45 +111,9 @@ jobs:
           Ensure-Png "$stageDir/Assets/StoreLogo.png" "$iconsDir/StoreLogo.png" $fallbackIcon 50 50
           Ensure-Png "$stageDir/Assets/Square44x44Logo.png" "$iconsDir/Square44x44Logo.png" $fallbackIcon 44 44
           Ensure-Png "$stageDir/Assets/Square150x150Logo.png" "$iconsDir/Square150x150Logo.png" $fallbackIcon 150 150
-          $manifestLines = @(
-            <?xml version="1.0" encoding="utf-8"?>,
-            <Package,
-              xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10",
-              xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10",
-              xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities",
-              IgnorableNamespaces="uap rescap">,
-              <Identity,
-                Name="mgmudit.MGIXLAB",
-                Publisher="CN=CEA828F9-4D72-4373-AB84-813D9FD0A479",
-                Version="0.1.0.0",
-                ProcessorArchitecture="x64" />,
-              <Properties>,
-                <DisplayName>MGIXLAB</DisplayName>,
-                <PublisherDisplayName>mgmudit</PublisherDisplayName>,
-                <Logo>Assets\StoreLogo.png</Logo>,
-              </Properties>,
-              <Dependencies>,
-                <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />,
-              </Dependencies>,
-              <Resources>,
-                <Resource Language="en-us" />,
-              </Resources>,
-              <Applications>,
-            "    <Application Id=`"App`" Executable=`"$mainExe`" EntryPoint=`"Windows.FullTrustApplication`">",
-                  <uap:VisualElements,
-                    DisplayName="MGIXLAB",
-                    Square150x150Logo="Assets\Square150x150Logo.png",
-                    Square44x44Logo="Assets\Square44x44Logo.png",
-                    Description="MGIXLAB Multi-MCU and SPICE Simulation Studio",
-                    BackgroundColor="transparent" />,
-                </Application>,
-              </Applications>,
-              <Capabilities>,
-                <rescap:Capability Name="runFullTrust" />,
-              </Capabilities>,
-            </Package>
-          )
-          [System.IO.File]::WriteAllText("$stageDir/AppxManifest.xml", ($manifestLines -join "`n"), [System.Text.UTF8Encoding]::new($false))
+          $manifestTemplate = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String("PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPFBhY2thZ2UKICB4bWxucz0iaHR0cDovL3NjaGVtYXMubWljcm9zb2Z0LmNvbS9hcHB4L21hbmlmZXN0L2ZvdW5kYXRpb24vd2luZG93czEwIgogIHhtbG5zOnVhcD0iaHR0cDovL3NjaGVtYXMubWljcm9zb2Z0LmNvbS9hcHB4L21hbmlmZXN0L3VhcC93aW5kb3dzMTAiCiAgeG1sbnM6cmVzY2FwPSJodHRwOi8vc2NoZW1hcy5taWNyb3NvZnQuY29tL2FwcHgvbWFuaWZlc3QvZm91bmRhdGlvbi93aW5kb3dzMTAvcmVzdHJpY3RlZGNhcGFiaWxpdGllcyIKICBJZ25vcmFibGVOYW1lc3BhY2VzPSJ1YXAgcmVzY2FwIj4KICA8SWRlbnRpdHkKICAgIE5hbWU9Im1nbXVkaXQuTUdJWExBQiIKICAgIFB1Ymxpc2hlcj0iQ049Q0VBODI4RjktNEQ3Mi00MzczLUFCODQtODEzRDlGRDBBNDc5IgogICAgVmVyc2lvbj0iMC4xLjAuMCIKICAgIFByb2Nlc3NvckFyY2hpdGVjdHVyZT0ieDY0IiAvPgogIDxQcm9wZXJ0aWVzPgogICAgPERpc3BsYXlOYW1lPk1HSVhMQUI8L0Rpc3BsYXlOYW1lPgogICAgPFB1Ymxpc2hlckRpc3BsYXlOYW1lPm1nbXVkaXQ8L1B1Ymxpc2hlckRpc3BsYXlOYW1lPgogICAgPExvZ28+QXNzZXRzXFN0b3JlTG9nby5wbmc8L0xvZ28+CiAgPC9Qcm9wZXJ0aWVzPgogIDxEZXBlbmRlbmNpZXM+CiAgICA8VGFyZ2V0RGV2aWNlRmFtaWx5IE5hbWU9IldpbmRvd3MuRGVza3RvcCIgTWluVmVyc2lvbj0iMTAuMC4xNzc2My4wIiBNYXhWZXJzaW9uVGVzdGVkPSIxMC4wLjI2MTAwLjAiIC8+CiAgPC9EZXBlbmRlbmNpZXM+CiAgPFJlc291cmNlcz4KICAgIDxSZXNvdXJjZSBMYW5ndWFnZT0iZW4tdXMiIC8+CiAgPC9SZXNvdXJjZXM+CiAgPEFwcGxpY2F0aW9ucz4KICAgIDxBcHBsaWNhdGlvbiBJZD0iQXBwIiBFeGVjdXRhYmxlPSJfX01BSU5fRVhFX18iIEVudHJ5UG9pbnQ9IldpbmRvd3MuRnVsbFRydXN0QXBwbGljYXRpb24iPgogICAgICA8dWFwOlZpc3VhbEVsZW1lbnRzCiAgICAgICAgRGlzcGxheU5hbWU9Ik1HSVhMQUIiCiAgICAgICAgU3F1YXJlMTUweDE1MExvZ289IkFzc2V0c1xTcXVhcmUxNTB4MTUwTG9nby5wbmciCiAgICAgICAgU3F1YXJlNDR4NDRMb2dvPSJBc3NldHNcU3F1YXJlNDR4NDRMb2dvLnBuZyIKICAgICAgICBEZXNjcmlwdGlvbj0iTUdJWExBQiBNdWx0aS1NQ1UgYW5kIFNQSUNFIFNpbXVsYXRpb24gU3R1ZGlvIgogICAgICAgIEJhY2tncm91bmRDb2xvcj0idHJhbnNwYXJlbnQiIC8+CiAgICA8L0FwcGxpY2F0aW9uPgogIDwvQXBwbGljYXRpb25zPgogIDxDYXBhYmlsaXRpZXM+CiAgICA8cmVzY2FwOkNhcGFiaWxpdHkgTmFtZT0icnVuRnVsbFRydXN0IiAvPgogIDwvQ2FwYWJpbGl0aWVzPgo8L1BhY2thZ2U+"))
+          $manifest = $manifestTemplate.Replace("__MAIN_EXE__", $mainExe)
+          [System.IO.File]::WriteAllText("$stageDir/AppxManifest.xml", $manifest, [System.Text.UTF8Encoding]::new($false))
           $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
           if (-not $makeappx) { throw "makeappx.exe not found on runner" }
           & $makeappx pack /d $stageDir /p "$msixOutDir/MGIXLAB_0.1.0_x64.msix" /o
