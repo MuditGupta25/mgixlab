@@ -254,7 +254,7 @@ def compile_analog_ir(
         _CUSTOM_MAPPED_MODELS = {
             "instrument.voltmeter", "instrument.ammeter",
             "switch.spst", "switch.spdt", "switch.slide",
-            "semiconductor.zener_diode", "semiconductor.bjt_pnp",
+            "semiconductor.opamp_ideal", "ic.opamp", "semiconductor.zener_diode", "semiconductor.bjt_pnp",
             "semiconductor.mosfet_n", "semiconductor.mosfet_p",
             "sensor.photodiode", "timer.ne555", "source.force",
             "passive.transformer", "digital.clock", "digital.logic_gate",
@@ -448,7 +448,7 @@ def compile_analog_ir(
         if caps.get("switch_model") == "normally_open" or model.id in {"switch.pushbutton", "switch.push_button_no"} or str(caps.get("spice_element", "")).upper() == "S":
             continue
 
-        if caps.get("behavioral_ic"):
+        if caps.get("behavioral_ic") or model.id == "timer.ne555":
             compile_behavioral_ic(
                 component=component,
                 model=model,
@@ -864,6 +864,47 @@ def compile_analog_ir(
                     elements.append(AnalogElement(instance_id=f"B_{component.id}_NO", model_id=model.id, element_type="B", positive_node=ncom, negative_node=nno, nodes=[ncom, nno], parameters={"source_kind": "I", "expression": f"((10.0*{energized}+1e-8)*(V({ncom})-V({nno})))"}))
                 if ncom != nnc:
                     elements.append(AnalogElement(instance_id=f"B_{component.id}_NC", model_id=model.id, element_type="B", positive_node=ncom, negative_node=nnc, nodes=[ncom, nnc], parameters={"source_kind": "I", "expression": f"((10.0*(1.0-{energized})+1e-8)*(V({ncom})-V({nnc})))"}))
+            continue
+
+        if model.id in {"semiconductor.opamp_ideal", "ic.opamp"} or caps.get("behavior") == "opamp":
+            def _opamp_node(*cands: str, default: str | None = None) -> str | None:
+                for pid in cands:
+                    if (component.id, pid) in port_refs:
+                        return node_names[uf.find(port_refs[(component.id, pid)])]
+                return default
+
+            np_in = _opamp_node("non_inverting", "in_pos", "in+", "vp")
+            nn_in = _opamp_node("inverting", "in_neg", "in-", "vn")
+            n_out = _opamp_node("output", "out")
+            n_vpos = _opamp_node("positive_supply", "vcc", "v_pos", "v+")
+            n_vneg = _opamp_node("negative_supply", "vee", "v_neg", "v-", "gnd", default="0")
+
+            if n_vpos is None:
+                n_vpos = f"n{next_node}"; next_node += 1; extra_nodes.append(AnalogNode(id=n_vpos, reference=False))
+                elements.append(AnalogElement(instance_id=f"V_{component.id}_DEF_VCC", model_id=model.id, element_type="V", positive_node=n_vpos, negative_node=n_vneg, nodes=[n_vpos, n_vneg], parameters={"voltage": 15.0}))
+
+            for tag, nd in [("INP", np_in), ("INN", nn_in), ("OUT", n_out), ("VP", n_vpos), ("VN", n_vneg)]:
+                if nd:
+                    _gnd_leak(tag, nd, 1e9)
+
+            gain = max(1.0, float(values.get("gain", values.get("open_loop_gain", 100000.0))))
+            r_in = max(1e3, float(values.get("input_resistance", 1e12)))
+            r_out = max(0.01, float(values.get("output_resistance", 10.0)))
+
+            if np_in and nn_in and np_in != nn_in:
+                elements.append(AnalogElement(instance_id=f"R_{component.id}_RIN", model_id=model.id, element_type="R", positive_node=np_in, negative_node=nn_in, nodes=[np_in, nn_in], parameters={"resistance": r_in}))
+            if n_vpos != n_vneg:
+                elements.append(AnalogElement(instance_id=f"R_{component.id}_IQ", model_id=model.id, element_type="R", positive_node=n_vpos, negative_node=n_vneg, nodes=[n_vpos, n_vneg], parameters={"resistance": 10000.0}))
+
+            if np_in and nn_in and n_out and n_out != n_vneg:
+                v_diff = f"(V({np_in})-V({nn_in}))"
+                v_raw = f"(0.5*(V({n_vpos})+V({n_vneg}))+{gain}*{v_diff})"
+                mid = f"(0.5*(V({n_vpos})+V({n_vneg})))"
+                span = f"(0.5*sqrt((V({n_vpos})-V({n_vneg}))*(V({n_vpos})-V({n_vneg}))+1e-4))"
+                v_clamped = f"({mid}+{span}*tanh(({v_raw}-{mid})/{span}))"
+                n_int = f"n{next_node}"; next_node += 1; extra_nodes.append(AnalogNode(id=n_int, reference=False))
+                elements.append(AnalogElement(instance_id=f"B_{component.id}_OUT", model_id=model.id, element_type="B", positive_node=n_int, negative_node="0", nodes=[n_int, "0"], parameters={"source_kind": "V", "expression": v_clamped}))
+                elements.append(AnalogElement(instance_id=f"R_{component.id}_ROUT", model_id=model.id, element_type="R", positive_node=n_int, negative_node=n_out, nodes=[n_int, n_out], parameters={"resistance": r_out}))
             continue
 
         if model.id == "semiconductor.zener_diode":
@@ -1362,21 +1403,22 @@ def compile_analog_ir(
                         tau = l_val / max(r_eff, 0.1)
                         min_tau_reactive = tau if min_tau_reactive is None else min(min_tau_reactive, tau)
 
-            tmax_candidates = [span_t / 20.0]
-            if min_switch_per is not None:
-                tmax_candidates.append(min_switch_per / 12.0)
-            if min_tau_reactive is not None:
-                tmax_candidates.append(min_tau_reactive / 6.0)
-            target_tmax = max(5e-4, span_t / 240.0, min(tmax_candidates))
-            cur_max = float(settings.get("max_time_step", span_t / 20.0))
-            settings["max_time_step"] = round(min(cur_max, target_tmax), 8)
-
             tstep_candidates = [span_t / 20.0]
             if min_switch_per is not None:
                 tstep_candidates.append(min_switch_per / 8.0)
             target_tstep = max(6e-4, span_t / 200.0, min(tstep_candidates))
             cur_step = float(settings.get("time_step", span_t / 20.0))
-            settings["time_step"] = round(min(cur_step, target_tstep), 8)
+            final_tstep = round(min(cur_step, target_tstep), 8)
+            settings["time_step"] = final_tstep
+
+            tmax_candidates = [span_t / 20.0, final_tstep]
+            if min_switch_per is not None:
+                tmax_candidates.append(min_switch_per / 12.0)
+            if min_tau_reactive is not None:
+                tmax_candidates.append(min_tau_reactive / 10.0)
+            target_tmax = max(2e-5, span_t / 800.0, min(tmax_candidates))
+            cur_max = float(settings.get("max_time_step", final_tstep))
+            settings["max_time_step"] = round(min(cur_max, target_tmax), 8)
 
 
     if isinstance(settings.get("initial_node_voltages"), dict) and settings["initial_node_voltages"]:

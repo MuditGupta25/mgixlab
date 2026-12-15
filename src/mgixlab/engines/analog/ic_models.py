@@ -424,6 +424,43 @@ def compile_behavioral_ic(
     # -----------------------------------------------------------------------
     # 2. Operational Amplifiers & Comparators (LM358, LM741, TL072, LM393)
     # -----------------------------------------------------------------------
+    if mid in {"semiconductor.opamp_ideal", "ic.opamp"}:
+        def _first_port(*cands: str) -> str | None:
+            for pid in cands:
+                if pid in port_nodes:
+                    return pid
+            return None
+
+        p_vpos = _first_port("positive_supply", "vcc", "v_pos", "v+")
+        p_vneg = _first_port("negative_supply", "vee", "v_neg", "v-", "gnd")
+        p_inp = _first_port("non_inverting", "in_pos", "in+", "vp")
+        p_inn = _first_port("inverting", "in_neg", "in-", "vn")
+        p_out = _first_port("output", "out")
+
+        vpos = port_nodes[p_vpos] if p_vpos else add_node("def_vpos")
+        vneg = port_nodes[p_vneg] if p_vneg else "0"
+        if not any(is_wired(p) for p in ("positive_supply", "vcc", "v_pos", "v+")):
+            add_bv("def_vcc", vpos, vneg, "15.0")
+        add_res("iq", vpos, vneg, 10000.0)
+
+        np = port_nodes[p_inp] if p_inp else "0"
+        nn = port_nodes[p_inn] if p_inn else "0"
+        no = port_nodes[p_out] if p_out else "0"
+        gain = max(1.0, float(values.get("gain", values.get("open_loop_gain", 100000.0))))
+        r_in = max(1e3, float(values.get("input_resistance", 1e12)))
+        r_out = max(0.01, float(values.get("output_resistance", 10.0)))
+
+        add_res("ch1_rin", np, nn, r_in)
+        add_res("ch1_rinp", np, vneg, 1e9)
+        add_res("ch1_rinn", nn, vneg, 1e9)
+
+        if p_out and no != vneg:
+            v_raw = f"(0.5*(V({vpos})+V({vneg}))+{gain}*(V({np})-V({nn})))"
+            v_clamped = _smooth_clamp(v_raw, f"V({vneg})", f"V({vpos})")
+            drive_pin_voltage("ch1", p_out, vneg, f"({v_clamped}-V({vneg}))", r_out=r_out)
+            add_cap("ch1_cout", no, vneg, 1e-11)
+        return True
+
     if mid in {"ic.lm358", "ic.lm741", "ic.tl072", "ic.lm393"}:
         vpos_pin = "v_pos" if mid in {"ic.lm741", "ic.tl072"} else "vcc"
         vneg_pin = "v_neg" if mid in {"ic.lm741", "ic.tl072"} else "gnd"
@@ -538,15 +575,16 @@ def compile_behavioral_ic(
             v_tr = vdiff(n_trig, gnd)
 
             rst_ext = "0.0" if n_rst == vcc else f"(1-{_tanh_step(v_rst, 0.8, 40.0)})"
-            th_hi = _tanh_step(f"({v_th}-{v_up})", 0.002, 200.0)
-            tr_lo = f"(1-{_tanh_step(f'({v_tr}-{v_lo})', -0.002, 200.0)})"
+            th_hi = _tanh_step(f"({v_th}-{v_up})", 0.0, 600.0)
+            tr_lo = f"(1-{_tanh_step(f'({v_tr}-{v_lo})', 0.0, 600.0)})"
 
             d_rst = f"(1-(1-{rst_ext})*(1-{th_hi}))"
             d_set = f"((1-{d_rst})*{tr_lo})"
 
-            q_hi = _tanh_step(v_q, 0.5, 30.0)
-            bistable = f"(0.20*({v_q})*(1-({v_q}))*(2*({v_q})-1))"
-            i_latch = f"(0.12*({d_set}*(1-({v_q}))-{d_rst}*({v_q}))+{bistable})"
+            q_hi = _tanh_step(v_q, 0.5, 40.0)
+            bistable = f"(0.42*({v_q})*(1-({v_q}))*(2*({v_q})-1))"
+            kick = "(1e-3*tanh(1e6*time))" if analysis_type == "transient" else "0.0"
+            i_latch = f"(0.12*({d_set}*(1-({v_q}))-{d_rst}*({v_q}))+{bistable}+{kick})"
             add_bi(f"{uname}_latch", gnd, nq, i_latch)
 
             v_out_expr = f"((V({vcc})-V({gnd}))*{q_hi})"

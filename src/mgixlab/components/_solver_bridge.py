@@ -15,6 +15,7 @@ _SOLVER_MODEL_ALIAS: dict[str, str] = {
     "switch.relay_5v": "switch.relay",
     "sensor.encoder": "switch.rotary_encoder",
     "ic.timer_555": "ic.ne555",
+    "ic.opamp": "semiconductor.opamp_ideal",
     "timer.ne555": "ic.ne555",
     "ic.d_flipflop": "digital.d_flipflop",
     "logic.d_flipflop": "digital.d_flipflop",
@@ -125,6 +126,18 @@ def get_port_alias_groups(model_id: str, port_ids: list[str]) -> list[list[str]]
 
     pset = {p.lower() for p in port_ids}
     norm_id = normalize_solver_model_id(model_id)
+    if norm_id == "semiconductor.opamp_ideal":
+        for grp in (
+            ["non_inverting", "in_pos", "in+", "vp"],
+            ["inverting", "in_neg", "in-", "vn"],
+            ["positive_supply", "vcc", "v_pos", "v+"],
+            ["negative_supply", "vee", "v_neg", "v-"],
+            ["output", "out"],
+        ):
+            present = [p for p in grp if p in pset]
+            if len(present) > 1:
+                groups.append(present)
+        return groups
     if norm_id == "ic.ne555":
         for grp in (
             ["gnd", "ground"],
