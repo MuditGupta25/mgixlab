@@ -455,10 +455,19 @@ def compile_behavioral_ic(
         add_res("ch1_rinn", nn, vneg, 1e9)
 
         if p_out and no != vneg:
-            v_raw = f"(0.5*(V({vpos})+V({vneg}))+{gain}*(V({np})-V({nn})))"
-            v_clamped = _smooth_clamp(v_raw, f"V({vneg})", f"V({vpos})")
-            drive_pin_voltage("ch1", p_out, vneg, f"({v_clamped}-V({vneg}))", r_out=r_out)
-            add_cap("ch1_cout", no, vneg, 1e-11)
+            # Dominant-pole compensation (1 ohm || 10 nF -> 10 ns pole) preserves exact DC gain
+            # while preventing ngspice TRAN initial-timepoint stiffness on ch1_int.
+            n_comp = add_node("ch1_comp")
+            v_mid = f"(0.5*(V({vpos})+V({vneg})))"
+            v_span = f"(0.5*sqrt((V({vpos})-V({vneg}))*(V({vpos})-V({vneg}))+0.04))"
+            v_target = f"({v_mid}+{v_span}*tanh(({gain}*(V({np})-V({nn})))/{v_span}))"
+            add_bi("ch1_gm", "0", n_comp, v_target)
+            add_res("ch1_rcomp", n_comp, "0", 1.0)
+            add_cap("ch1_ccomp", n_comp, "0", 1e-8)
+
+            out_int = add_node("ch1_int")
+            add_bv("ch1_drv", out_int, "0", f"V({n_comp})")
+            add_res("ch1_rout", out_int, no, r_out)
         return True
 
     if mid in {"ic.lm358", "ic.lm741", "ic.tl072", "ic.lm393"}:
