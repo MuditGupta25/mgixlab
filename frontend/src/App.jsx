@@ -167,6 +167,11 @@ export default function App() {
   const [selectedWireId, setSelectedWireId] = useState(null);
   const [activeWireColor, setActiveWireColor] = useState(WIRE_COLORS[0].hex);
   const [isSimRunning, setIsSimRunning] = useState(false);
+  const [simDurationModalOpen, setSimDurationModalOpen] = useState(false);
+  const [simDurationInput, setSimDurationInput] = useState("15");
+  const [simPrerollState, setSimPrerollState] = useState(null);
+  const simRunDurationSecRef = React.useRef(15);
+  const simTargetEndTimeRef = React.useRef(null);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [timeDivMs, setTimeDivMs] = useState(10);
   const [voltsDiv, setVoltsDiv] = useState(1.0);
@@ -463,6 +468,9 @@ export default function App() {
           color: conn.properties?.color || "#22c55e",
         }));
 
+      simSessionRef.current.sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      simSessionRef.current.simTime = 0;
+      simSessionRef.current.needsReset = true;
       setComponents([mainBoard, ...nextPlaced]);
       setSelectedComponentId("UNO");
       setWires(nextWires);
@@ -634,6 +642,7 @@ export default function App() {
 
     if (!isSimRunning) {
       wakeStepRef.current = null;
+      setSimPrerollState(null);
       if (simSessionRef.current.simTime > 0) {
         fetch(`${base}/api/sim/pause`, {
           method: "POST",
@@ -666,19 +675,52 @@ export default function App() {
     let playoutSimOrigin = null;
     let lastEpochSwitchAt = 0;
     let pendingDirtyFlushTimer = null;
-    let ewmaRttMs = 150;
+    let ewmaRttMs = 80;
+    let sustainedStepMs = 75;
+    let seq1DoneAt = null;
+    let epochSteadyCount = 0;
+    let totalSteadyCompleted = 0;
+    let allTargetFramesReceived = false;
     const reorderBuffer = new Map();
     const playoutQueue = [];
-    const TARGET_BUFFER_FRAMES = 15;
-    const MAX_WINDOW = 22;
-    const HARD_MAX_TOTAL_FLIGHT = 30;
     const STEP_DT = 0.10;
+    const runStartSimT = simSessionRef.current.needsReset ? 0 : (simSessionRef.current.simTime || 0);
+    const activeTargetEndT = simTargetEndTimeRef.current;
+    const targetStopSimT =
+      activeTargetEndT !== null && activeTargetEndT > runStartSimT + 1e-4
+        ? Number(activeTargetEndT.toFixed(4))
+        : Number((runStartSimT + Math.max(STEP_DT, Math.min(150, Number(simRunDurationSecRef.current) || 15))).toFixed(4));
+    const totalRunFrames = Math.max(1, Math.round((targetStopSimT - runStartSimT) / STEP_DT));
+    let epochStartSimT = runStartSimT;
+    let epochFramesNeeded = totalRunFrames;
+    let prerollReleased = false;
+    let requiredPrerollFrames = Math.min(totalRunFrames, 5);
+    const TARGET_BUFFER_FRAMES = totalRunFrames;
+    const MAX_WINDOW = 8;
+    const HARD_MAX_TOTAL_FLIGHT = 14;
+
+    const updatePrerollBudget = (readyCount) => {
+      const frameBudgetMs = STEP_DT * 1000;
+      const effectiveStepMs = sustainedStepMs * 1.03;
+      const computableDuringPlay = Math.floor((totalRunFrames * frameBudgetMs) / Math.max(1, effectiveStepMs));
+      const minNeeded = Math.max(5, totalRunFrames - computableDuringPlay + 2);
+      requiredPrerollFrames = Math.min(totalRunFrames, minNeeded);
+
+      if (!prerollReleased) {
+        const remFrames = Math.max(0, requiredPrerollFrames - readyCount);
+        const estWaitSec = Number(((remFrames * sustainedStepMs) / 1000).toFixed(1));
+        setSimPrerollState({
+          readyFrames: readyCount,
+          requiredFrames: requiredPrerollFrames,
+          totalFrames: totalRunFrames,
+          estWaitSec,
+        });
+      }
+    };
 
     const getTargetInFlight = () => {
       if (!seq1DoneInEpoch) return 1;
-      const stepMs = STEP_DT * 1000;
-      const bdp = Math.ceil((ewmaRttMs + 400) / stepMs);
-      return Math.min(MAX_WINDOW, Math.max(TARGET_BUFFER_FRAMES, bdp));
+      return MAX_WINDOW;
     };
 
     const scheduleDispatch = (delayMs) => {
@@ -709,12 +751,23 @@ export default function App() {
       nextSendSeq = 1;
       nextReceiveSeq = 1;
       seq1DoneInEpoch = false;
+      seq1DoneAt = null;
+      epochSteadyCount = 0;
       epochInFlight = 0;
       renderedInEpoch = 0;
       pipelineWallOrigin = null;
       pacedDispatches = 0;
       lastEpochSwitchAt = performance.now();
       reorderBuffer.clear();
+      if (simSessionRef.current.needsReset) {
+        epochStartSimT = 0;
+      } else if (playoutQueue.length > 0) {
+        const lastQueued = playoutQueue[playoutQueue.length - 1]?.res?.sim_time;
+        epochStartSimT = typeof lastQueued === "number" ? lastQueued : (simSessionRef.current.simTime || 0);
+      } else {
+        epochStartSimT = simSessionRef.current.simTime || 0;
+      }
+      epochFramesNeeded = Math.max(0, Math.round((targetStopSimT - epochStartSimT) / STEP_DT));
       if (immediate) {
         scheduleDispatch(0);
       }
@@ -824,7 +877,7 @@ export default function App() {
         });
     };
 
-    const computePlayoutWaitMs = (item, qLen) => {
+    const computePlayoutWaitMs = (item) => {
       const now = performance.now();
       const simT = typeof item.res?.sim_time === "number" ? item.res.sim_time : null;
       if (
@@ -838,20 +891,12 @@ export default function App() {
         return 0;
       }
       const targetWall = playoutWallOrigin + (simT - playoutSimOrigin) * 1000;
-      const idealWait = targetWall - now;
-      if (idealWait > 0) {
-        return idealWait;
-      }
-      // Catch up smoothly after severe lag spikes without permanent clock drift
-      if (qLen >= 6) return 18;
-      if (qLen >= 3) return 28;
-      if (qLen === 2) return 40;
-      return 0;
+      return Math.max(0, targetWall - now);
     };
 
     const pumpPlayoutQueue = () => {
       playoutTimer = null;
-      if (cancelled || playoutQueue.length === 0) return;
+      if (cancelled || !prerollReleased || playoutQueue.length === 0) return;
 
       const item = playoutQueue.shift();
       const simT = typeof item.res?.sim_time === "number" ? item.res.sim_time : null;
@@ -871,8 +916,17 @@ export default function App() {
       renderedInEpoch += 1;
       applyOrderedFrame(item.res, item.wasReset);
 
+      if (simT !== null && simT >= targetStopSimT - 1e-4) {
+        playoutQueue.length = 0;
+        simSessionRef.current.pausedFrames = [];
+        simTargetEndTimeRef.current = null;
+        setSimPrerollState(null);
+        setIsSimRunning(false);
+        return;
+      }
+
       if (!cancelled && playoutQueue.length > 0) {
-        const nextWait = computePlayoutWaitMs(playoutQueue[0], playoutQueue.length);
+        const nextWait = computePlayoutWaitMs(playoutQueue[0]);
         playoutTimer = setTimeout(pumpPlayoutQueue, nextWait);
       }
     };
@@ -893,8 +947,26 @@ export default function App() {
       }
 
       playoutQueue.push({ res, wasReset, isFirstInEpoch: reqSeq === 1 });
-      if (playoutTimer === null) {
-        const waitMs = computePlayoutWaitMs(playoutQueue[0], playoutQueue.length);
+      const frameSimT = typeof res?.sim_time === "number" ? res.sim_time : null;
+      if (frameSimT !== null && frameSimT >= targetStopSimT - 1e-4) {
+        allTargetFramesReceived = true;
+      }
+      const totalProduced = Math.min(
+        totalRunFrames,
+        frameSimT !== null
+          ? Math.max(1, Math.round((frameSimT - runStartSimT) / STEP_DT))
+          : (renderedInEpoch + playoutQueue.length)
+      );
+      updatePrerollBudget(totalProduced);
+
+      const hasThroughputSample = totalSteadyCompleted >= 4 || totalProduced >= totalRunFrames;
+      if (!prerollReleased && hasThroughputSample && (totalProduced >= requiredPrerollFrames || totalProduced >= totalRunFrames)) {
+        prerollReleased = true;
+        setSimPrerollState(null);
+      }
+
+      if (prerollReleased && playoutTimer === null && playoutQueue.length > 0) {
+        const waitMs = computePlayoutWaitMs(playoutQueue[0]);
         playoutTimer = setTimeout(pumpPlayoutQueue, waitMs);
       }
     };
@@ -948,6 +1020,9 @@ export default function App() {
         return;
       }
 
+      if (allTargetFramesReceived || nextSendSeq > epochFramesNeeded) {
+        return;
+      }
       const targetWindow = getTargetInFlight();
       if (epochInFlight >= targetWindow || totalInFlight >= HARD_MAX_TOTAL_FLIGHT) {
         return;
@@ -1016,6 +1091,8 @@ export default function App() {
                 }, 400);
                 return;
               }
+              setSimPrerollState(null);
+              setIsSimRunning(false);
               setSimState((prev) => ({ ...prev, error: `Server error (${resp.status})` }));
             }
             return;
@@ -1036,9 +1113,25 @@ export default function App() {
 
           const res = await resp.json();
           if (cancelled) return;
+          if (!res || !res.result) {
+            if (reqEpoch === pipeEpoch) {
+              epochInFlight = Math.max(0, epochInFlight - 1);
+            }
+            return;
+          }
 
-          if (reqSeq > 1) {
-            const sampleRtt = Math.max(5, Math.min(3000, performance.now() - sentAt));
+          const doneNow = performance.now();
+          if (reqSeq === 1) {
+            seq1DoneAt = doneNow;
+            epochSteadyCount = 0;
+          } else {
+            epochSteadyCount += 1;
+            totalSteadyCompleted += 1;
+            if (seq1DoneAt !== null && epochSteadyCount >= 1) {
+              const measured = (doneNow - seq1DoneAt) / epochSteadyCount;
+              sustainedStepMs = Math.max(4, Math.min(1500, measured));
+            }
+            const sampleRtt = Math.max(5, Math.min(3000, doneNow - sentAt));
             ewmaRttMs = ewmaRttMs * 0.75 + sampleRtt * 0.25;
           }
 
@@ -1061,6 +1154,8 @@ export default function App() {
             return;
           }
           if (res?.error) {
+            setSimPrerollState(null);
+            setIsSimRunning(false);
             setSimState((prev) => ({ ...prev, error: res.error }));
             return;
           }
@@ -1104,21 +1199,43 @@ export default function App() {
     // Instant 0ms resume from pre-pause buffered frames when circuit & time were not reset/edited
     const savedPausedFrames = simSessionRef.current.pausedFrames;
     simSessionRef.current.pausedFrames = [];
-    if (
+    const usablePausedFrames = (
       !simSessionRef.current.needsReset &&
       !experimentDirtyRef.current &&
-      Array.isArray(savedPausedFrames) &&
-      savedPausedFrames.length > 0
-    ) {
-      savedPausedFrames.forEach((item, idx) => {
+      Array.isArray(savedPausedFrames)
+    )
+      ? savedPausedFrames.filter((item) => {
+          const t = item?.res?.sim_time;
+          return typeof t !== "number" || t <= targetStopSimT + 1e-4;
+        })
+      : [];
+
+    if (usablePausedFrames.length > 0) {
+      usablePausedFrames.forEach((item, idx) => {
         playoutQueue.push({
           res: item.res,
           wasReset: false,
           isFirstInEpoch: idx === 0,
         });
       });
+      const lastSavedT = usablePausedFrames[usablePausedFrames.length - 1]?.res?.sim_time;
+      if (typeof lastSavedT === "number") {
+        epochStartSimT = lastSavedT;
+        epochFramesNeeded = Math.max(0, Math.round((targetStopSimT - epochStartSimT) / STEP_DT));
+        if (epochFramesNeeded === 0) {
+          allTargetFramesReceived = true;
+        }
+      }
       seq1DoneInEpoch = true;
-      pumpPlayoutQueue();
+      if (playoutQueue.length >= requiredPrerollFrames || playoutQueue.length >= totalRunFrames || allTargetFramesReceived) {
+        prerollReleased = true;
+        setSimPrerollState(null);
+        pumpPlayoutQueue();
+      } else {
+        updatePrerollBudget(playoutQueue.length);
+      }
+    } else {
+      updatePrerollBudget(0);
     }
 
     wakeStepRef.current = () => {
@@ -1188,6 +1305,8 @@ export default function App() {
   const handleResetSimulation = React.useCallback(async () => {
     simSessionRef.current.simTime = 0;
     simSessionRef.current.needsReset = true;
+    simTargetEndTimeRef.current = null;
+    setSimPrerollState(null);
     setSimTimeDisplay(0);
     setScopeSamples([]);
     setSimState({
@@ -1320,6 +1439,7 @@ export default function App() {
   const handleApplyCodeCircuit = useCallback(
     ({ mode, components: nextComps, wires: nextWires, mcuCode }) => {
       setIsSimRunning(false);
+      simSessionRef.current.sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       simSessionRef.current.simTime = 0;
       simSessionRef.current.needsReset = true;
       setSimTimeDisplay(0);
@@ -1430,12 +1550,33 @@ export default function App() {
                 type="button"
                 className={`hdr-btn ${isSimRunning ? "sim-stop" : "sim-start"}`}
                 onClick={() => {
-                  const next = !isSimRunning;
-                  setIsSimRunning(next);
-                  if (next) setScopeOpen(true);
+                  if (isSimRunning) {
+                    setIsSimRunning(false);
+                    setSimPrerollState(null);
+                  } else {
+                    const currentT = simSessionRef.current.needsReset ? 0 : (simSessionRef.current.simTime || 0);
+                    const targetT = simTargetEndTimeRef.current;
+                    if (targetT !== null && currentT < targetT - 1e-4) {
+                      simRunDurationSecRef.current = Number((targetT - currentT).toFixed(4));
+                      setScopeOpen(true);
+                      setIsSimRunning(true);
+                    } else {
+                      simTargetEndTimeRef.current = null;
+                      setSimDurationInput(String(simRunDurationSecRef.current || 15));
+                      setSimDurationModalOpen(true);
+                    }
+                  }
                 }}
               >
-                {isSimRunning ? "Pause Simulation" : simTimeDisplay > 0 ? "Resume Simulation" : "Start Simulation"}
+                {isSimRunning
+                  ? "Pause Simulation"
+                  : simTargetEndTimeRef.current !== null &&
+                    simTimeDisplay > 0 &&
+                    simTimeDisplay < simTargetEndTimeRef.current - 1e-4
+                  ? `Resume (${simTimeDisplay.toFixed(1)}s / ${simTargetEndTimeRef.current.toFixed(0)}s)`
+                  : simTimeDisplay > 0
+                  ? "Continue Simulation"
+                  : "Start Simulation"}
               </button>
         <button
           onClick={handleResetSimulation}
@@ -1530,6 +1671,221 @@ export default function App() {
             onChangeVoltsDiv={setVoltsDiv}
           />
         </>
+      )}
+
+      {simDurationModalOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(2, 6, 23, 0.72)",
+            backdropFilter: "blur(3px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 9999,
+          }}
+        >
+          <div
+            style={{
+              background: "#0f172a",
+              border: "1px solid #334155",
+              borderRadius: 12,
+              padding: "20px 22px",
+              width: 360,
+              maxWidth: "92vw",
+              color: "#f8fafc",
+              boxShadow: "0 20px 45px rgba(0,0,0,0.55)",
+            }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>
+              Simulation Duration
+            </div>
+            <div style={{ fontSize: 12.5, color: "#94a3b8", marginBottom: 14, lineHeight: 1.45 }}>
+              How many seconds do you want to simulate? MGIXLAB will pre-calculate the minimum required buffer upfront so playback runs smoothly at 1.0x real time.
+            </div>
+            <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
+              {[10, 15, 30, 60].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => setSimDurationInput(String(sec))}
+                  style={{
+                    flex: 1,
+                    padding: "6px 0",
+                    borderRadius: 6,
+                    border: Number(simDurationInput) === sec ? "1px solid #38bdf8" : "1px solid #334155",
+                    background: Number(simDurationInput) === sec ? "#0c4a6e" : "#1e293b",
+                    color: "#e2e8f0",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  {sec}s
+                </button>
+              ))}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>
+              <input
+                type="number"
+                min="1"
+                max="150"
+                step="1"
+                value={simDurationInput}
+                onChange={(e) => setSimDurationInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    const parsed = Math.max(1, Math.min(150, Number(simDurationInput) || 15));
+                    const baseT = simSessionRef.current.needsReset ? 0 : (simSessionRef.current.simTime || 0);
+                    simRunDurationSecRef.current = parsed;
+                    simTargetEndTimeRef.current = Number((baseT + parsed).toFixed(4));
+                    setSimDurationModalOpen(false);
+                    setScopeOpen(true);
+                    setIsSimRunning(true);
+                  }
+                }}
+                style={{
+                  flex: 1,
+                  background: "#020617",
+                  border: "1px solid #334155",
+                  borderRadius: 6,
+                  padding: "8px 10px",
+                  color: "#f8fafc",
+                  fontSize: 13,
+                }}
+              />
+              <span style={{ fontSize: 12, color: "#94a3b8", fontWeight: 600 }}>sec (max 150s)</span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                onClick={() => setSimDurationModalOpen(false)}
+                style={{
+                  background: "#1e293b",
+                  color: "#cbd5e1",
+                  border: "1px solid #334155",
+                  borderRadius: 6,
+                  padding: "7px 12px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const parsed = Math.max(1, Math.min(150, Number(simDurationInput) || 15));
+                  const baseT = simSessionRef.current.needsReset ? 0 : (simSessionRef.current.simTime || 0);
+                  simRunDurationSecRef.current = parsed;
+                  simTargetEndTimeRef.current = Number((baseT + parsed).toFixed(4));
+                  setSimDurationModalOpen(false);
+                  setScopeOpen(true);
+                  setIsSimRunning(true);
+                }}
+                style={{
+                  background: "#16a34a",
+                  color: "#ffffff",
+                  border: "none",
+                  borderRadius: 6,
+                  padding: "7px 14px",
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                Start ({Math.max(1, Math.min(150, Number(simDurationInput) || 15))}s)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isSimRunning && simPrerollState && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(2, 6, 23, 0.68)",
+            backdropFilter: "blur(2px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 9998,
+          }}
+        >
+          <div
+            style={{
+              background: "#0f172a",
+              border: "1px solid #334155",
+              borderRadius: 12,
+              padding: "18px 22px",
+              width: 390,
+              maxWidth: "92vw",
+              color: "#f8fafc",
+              boxShadow: "0 20px 45px rgba(0,0,0,0.55)",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <span style={{ fontSize: 14, fontWeight: 700, color: "#38bdf8" }}>
+                Processing the circuit, please wait...
+              </span>
+              <span style={{ fontSize: 12, fontWeight: 700, color: "#e2e8f0" }}>
+                {Math.min(100, Math.round((simPrerollState.readyFrames / Math.max(1, simPrerollState.requiredFrames)) * 100))}%
+              </span>
+            </div>
+            <div
+              style={{
+                width: "100%",
+                height: 8,
+                background: "#1e293b",
+                borderRadius: 999,
+                overflow: "hidden",
+                marginBottom: 10,
+              }}
+            >
+              <div
+                style={{
+                  width: `${Math.min(100, Math.round((simPrerollState.readyFrames / Math.max(1, simPrerollState.requiredFrames)) * 100))}%`,
+                  height: "100%",
+                  background: "linear-gradient(90deg, #0ea5e9, #22c55e)",
+                  transition: "width 120ms ease-out",
+                }}
+              />
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "#94a3b8", marginBottom: 12 }}>
+              <span>
+                Pre-buffered {(simPrerollState.readyFrames * 0.1).toFixed(1)}s / {(simPrerollState.totalFrames * 0.1).toFixed(1)}s run
+              </span>
+              <span>
+                Est. wait: ~{simPrerollState.estWaitSec}s
+              </span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSimRunning(false);
+                  setSimPrerollState(null);
+                }}
+                style={{
+                  background: "#1e293b",
+                  color: "#cbd5e1",
+                  border: "1px solid #334155",
+                  borderRadius: 6,
+                  padding: "5px 10px",
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

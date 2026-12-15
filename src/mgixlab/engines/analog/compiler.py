@@ -930,12 +930,19 @@ def compile_analog_ir(
             continue
 
         if model.id == "semiconductor.bjt_pnp":
+            nc = node_names[uf.find(port_refs[(component.id, "collector")])]
+            nb = node_names[uf.find(port_refs[(component.id, "base")])]
+            ne = node_names[uf.find(port_refs[(component.id, "emitter")])]
             add_element(component, model, "Q", ["collector", "base", "emitter"], {
                 "polarity": "pnp",
                 "saturation_current": float(values.get("saturation_current", 1e-14)),
                 "forward_beta": float(values.get("forward_beta", 120.0)),
                 "early_voltage": float(values.get("early_voltage", 100.0)),
             })
+            if nb != ne:
+                elements.append(AnalogElement(instance_id=f"C_{component.id}_CBE", model_id=model.id, element_type="C", positive_node=nb, negative_node=ne, nodes=[nb, ne], parameters={"capacitance": 2e-12}))
+            if nb != nc:
+                elements.append(AnalogElement(instance_id=f"C_{component.id}_CBC", model_id=model.id, element_type="C", positive_node=nb, negative_node=nc, nodes=[nb, nc], parameters={"capacitance": 2e-12}))
             continue
 
         if model.id == "passive.transformer":
@@ -1415,8 +1422,9 @@ def compile_analog_ir(
             if min_switch_per is not None:
                 tmax_candidates.append(min_switch_per / 12.0)
             if min_tau_reactive is not None:
-                tmax_candidates.append(min_tau_reactive / 10.0)
-            target_tmax = max(2e-5, span_t / 800.0, min(tmax_candidates))
+                tmax_candidates.append(max(5e-4, min_tau_reactive / 6.0))
+            tmax_floor = 1.5e-4 if (min_switch_per is not None and min_switch_per < 4e-3) else 5e-4
+            target_tmax = max(tmax_floor, span_t / 240.0, min(tmax_candidates))
             cur_max = float(settings.get("max_time_step", final_tstep))
             settings["max_time_step"] = round(min(cur_max, target_tmax), 8)
 

@@ -458,12 +458,15 @@ def compile_behavioral_ic(
             # Dominant-pole compensation (1 ohm || 10 nF -> 10 ns pole) preserves exact DC gain
             # while preventing ngspice TRAN initial-timepoint stiffness on ch1_int.
             n_comp = add_node("ch1_comp")
+            eff_gain = min(gain, 5000.0)
             v_mid = f"(0.5*(V({vpos})+V({vneg})))"
             v_span = f"(0.5*sqrt((V({vpos})-V({vneg}))*(V({vpos})-V({vneg}))+0.04))"
-            v_target = f"({v_mid}+{v_span}*tanh(({gain}*(V({np})-V({nn})))/{v_span}))"
+            raw_arg = f"(({eff_gain}*(V({np})-V({nn})))/{v_span})"
+            safe_arg = f"(20.0*({raw_arg})/sqrt(400.0+({raw_arg})*({raw_arg})))"
+            v_target = f"(1e-3*({v_mid}+{v_span}*tanh({safe_arg})))"
             add_bi("ch1_gm", "0", n_comp, v_target)
-            add_res("ch1_rcomp", n_comp, "0", 1.0)
-            add_cap("ch1_ccomp", n_comp, "0", 1e-8)
+            add_res("ch1_rcomp", n_comp, "0", 1000.0)
+            add_cap("ch1_ccomp", n_comp, "0", 3e-10)
 
             out_int = add_node("ch1_int")
             add_bv("ch1_drv", out_int, "0", f"V({n_comp})")
@@ -573,7 +576,7 @@ def compile_behavioral_ic(
                 continue
 
             nq = add_node(f"{uname}_q")
-            add_cap(f"{uname}_cq", nq, gnd, 1e-9)
+            add_cap(f"{uname}_cq", nq, gnd, 4e-10)
             add_res(f"{uname}_rq_lk", nq, gnd, 1e6)
 
             v_q = vdiff(nq, gnd)
@@ -584,8 +587,8 @@ def compile_behavioral_ic(
             v_tr = vdiff(n_trig, gnd)
 
             rst_ext = "0.0" if n_rst == vcc else f"(1-{_tanh_step(v_rst, 0.8, 40.0)})"
-            th_hi = _tanh_step(f"({v_th}-{v_up})", 0.0, 600.0)
-            tr_lo = f"(1-{_tanh_step(f'({v_tr}-{v_lo})', 0.0, 600.0)})"
+            th_hi = _tanh_step(f"({v_th}-{v_up})", 0.0, 80.0)
+            tr_lo = f"(1-{_tanh_step(f'({v_tr}-{v_lo})', 0.0, 80.0)})"
 
             d_rst = f"(1-(1-{rst_ext})*(1-{th_hi}))"
             d_set = f"((1-{d_rst})*{tr_lo})"
