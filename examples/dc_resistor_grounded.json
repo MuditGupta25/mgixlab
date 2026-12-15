@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0",
+  "id": "dc-resistor-grounded",
+  "name": "5 V source with 1 kOhm resistor",
+  "components": [
+    {
+      "id": "V1",
+      "model_id": "source.voltage_ideal",
+      "model_version": "1.0",
+      "parameters": {"voltage": 5}
+    },
+    {
+      "id": "R1",
+      "model_id": "passive.resistor",
+      "model_version": "1.0",
+      "parameters": {"resistance": 1000}
+    },
+    {
+      "id": "GND",
+      "model_id": "reference.electrical_ground",
+      "model_version": "1.0"
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "endpoints": [
+        {"kind": "port", "component_id": "V1", "port_id": "positive"},
+        {"kind": "port", "component_id": "R1", "port_id": "a"}
+      ]
+    },
+    {
+      "id": "c2",
+      "endpoints": [
+        {"kind": "port", "component_id": "V1", "port_id": "negative"},
+        {"kind": "port", "component_id": "GND", "port_id": "gnd"}
+      ]
+    },
+    {
+      "id": "c3",
+      "endpoints": [
+        {"kind": "port", "component_id": "R1", "port_id": "b"},
+        {"kind": "port", "component_id": "GND", "port_id": "gnd"}
+      ]
+    }
+  ],
+  "analyses": [{"type": "dc_operating_point"}]
+}
