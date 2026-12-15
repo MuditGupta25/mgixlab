@@ -406,8 +406,20 @@ def create_builtin_registry():
             "rf" if category == "rf" else "electrical"
         )
         ports = [_port(pid, pname, domain) for pid, pname in port_specs]
+        _cat_analyses = (
+            ["dc_operating_point", "transient"]
+            if model_id in {
+                "semiconductor.bjt_pnp",
+                "semiconductor.zener_diode",
+                "passive.transformer",
+                "instrument.voltmeter",
+                "actuator.stepper_motor",
+            }
+            else None
+        )
         registry.register(_model(
             model_id, name, category, ports,
+            analyses=_cat_analyses,
             description=f"{name} component model.",
             capabilities={},
         ))
