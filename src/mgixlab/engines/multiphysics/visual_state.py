@@ -402,6 +402,8 @@ def compute_component_visual_states(
     merged_lcd_lines: list[str] = []
     merged_lcd_frames: list[dict] = []
     merged_np_state: dict[str, Any] = {}
+    merged_tm1637_by_pins: dict[str, dict[str, Any]] = {}
+    merged_tm1637_frames: list[dict[str, Any]] = []
     for m_tel in mcu_tel_map.values():
         vd = m_tel.get("virtual_displays") or {}
         if vd.get("oled", {}).get("lines"):
@@ -420,6 +422,13 @@ def compute_component_visual_states(
             merged_lcd_frames = vd["lcd"]["frames"]
         if m_tel.get("neopixel_state"):
             merged_np_state = m_tel["neopixel_state"]
+        if isinstance(m_tel.get("tm1637_state"), dict):
+            tm_st = m_tel["tm1637_state"]
+            if isinstance(tm_st.get("by_pins"), dict):
+                for pk, pv in tm_st["by_pins"].items():
+                    merged_tm1637_by_pins[str(pk)] = dict(pv)
+            if isinstance(tm_st.get("frames"), list) and tm_st["frames"]:
+                merged_tm1637_frames.extend(tm_st["frames"])
 
     def _eval_text_frames(frames: list[dict], fallback_lines: list[str]) -> list[list[str]]:
         if not sampled_times:
@@ -753,10 +762,20 @@ def compute_component_visual_states(
                 int(round(int(params.get("blue", 255)) * b_scale)),
             ]
 
+            is_daisy_chain = bool(pnodes.get("din")) and not any(
+                str(pnodes.get("din")) == str(m_p.get(pin_k))
+                for m_cid, m_meta in comp_meta.items()
+                if "mcu." in str(m_meta.get("model_id", ""))
+                for pin_k, m_p in [(k, m_meta.get("port_nodes", {})) for k in (m_meta.get("port_nodes") or {})]
+            )
+            px_offset = 12 if is_daisy_chain else 0
+
             def _norm_px_list(raw_list):
                 out = []
+                use_offset = px_offset if (isinstance(raw_list, list) and len(raw_list) >= px_offset + 12) else 0
                 for idx_p in range(12):
-                    item = raw_list[idx_p] if (isinstance(raw_list, list) and idx_p < len(raw_list)) else [0, 0, 0]
+                    src_i = use_offset + idx_p
+                    item = raw_list[src_i] if (isinstance(raw_list, list) and src_i < len(raw_list)) else [0, 0, 0]
                     if isinstance(item, dict):
                         r_v, g_v, b_v = int(item.get("r", 0)), int(item.get("g", 0)), int(item.get("b", 0))
                     elif isinstance(item, (list, tuple)) and len(item) >= 3:
@@ -847,6 +866,76 @@ def compute_component_visual_states(
                 "green_pct": gp,
                 "blue_pct": bp,
                 "timeline": [{"r": r_tl[i], "g": g_tl[i], "b": b_tl[i]} for i in range(len(r_tl))],
+            }
+
+        elif model_id == "display.tm1637":
+            vvcc = get_node_series(pnodes.get("vcc"))
+            vgnd = get_node_series(pnodes.get("gnd"))
+            v_sup = (vvcc[-1] - vgnd[-1]) if (vvcc and vgnd) else 0.0
+            powered = v_sup >= 2.7
+            n_clk = pnodes.get("clk")
+            n_dio = pnodes.get("dio")
+
+            norm_by_pins = {str(k).upper(): v for k, v in merged_tm1637_by_pins.items()}
+            matched_slot = None
+            matched_frames = []
+            for m_cid, m_meta in comp_meta.items():
+                if "mcu." not in str(m_meta.get("model_id", "")):
+                    continue
+                mp = m_meta.get("port_nodes") or {}
+                clk_pins = [str(k).upper() for k, v in mp.items() if n_clk and v == n_clk]
+                dio_pins = [str(k).upper() for k, v in mp.items() if n_dio and v == n_dio]
+                for cp in clk_pins:
+                    for dp in dio_pins:
+                        k_pair = f"{cp}:{dp}"
+                        if k_pair in norm_by_pins:
+                            matched_slot = norm_by_pins[k_pair]
+                        for fr in merged_tm1637_frames:
+                            if str(fr.get("clk_pin", "")).upper() == cp and str(fr.get("dio_pin", "")).upper() == dp:
+                                matched_frames.append(fr)
+
+            if matched_slot is None and merged_tm1637_by_pins:
+                matched_slot = next(iter(merged_tm1637_by_pins.values()))
+            if not matched_frames and merged_tm1637_frames:
+                matched_frames = list(merged_tm1637_frames)
+
+            cur_segs = list((matched_slot or {}).get("segments") or [0, 0, 0, 0])
+            cur_colon = bool((matched_slot or {}).get("colon", False))
+            cur_bright = int((matched_slot or {}).get("brightness", 7))
+            disp_on = powered and bool((matched_slot or {}).get("on", True))
+
+            tm_tl = []
+            for t_s in sampled_times:
+                t_ms = t_s * 1000.0
+                s_now, c_now, b_now, o_now = cur_segs, cur_colon, cur_bright, disp_on
+                if matched_frames:
+                    fr_pick = matched_frames[0]
+                    for fr in matched_frames:
+                        if float(fr.get("time_ms", 0.0)) <= t_ms + 1e-6:
+                            fr_pick = fr
+                        else:
+                            break
+                    s_now = list(fr_pick.get("segments") or s_now)
+                    c_now = bool(fr_pick.get("colon", c_now))
+                    b_now = int(fr_pick.get("brightness", b_now))
+                    o_now = powered and bool(fr_pick.get("on", True))
+                tm_tl.append({
+                    "powered": powered,
+                    "on": o_now,
+                    "segments": s_now,
+                    "colon": c_now,
+                    "brightness": b_now,
+                })
+
+            states[comp_id] = {
+                "kind": "tm1637",
+                "powered": powered,
+                "on": disp_on,
+                "vcc": round(v_sup, 2),
+                "segments": cur_segs,
+                "colon": cur_colon,
+                "brightness": cur_bright,
+                "timeline": tm_tl,
             }
 
         elif model_id == "display.seven_segment":

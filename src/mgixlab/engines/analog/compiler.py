@@ -501,6 +501,7 @@ def compile_analog_ir(
                 "spi_transactions": report.spi_transactions,
                 "virtual_displays": report.virtual_displays,
                 "neopixel_state": getattr(report, "neopixel_state", {}),
+                "tm1637_state": getattr(report, "tm1637_state", {}),
                 "pin_drives": getattr(report, "pin_drives", []),
                 "electrical_alerts": [],
             }

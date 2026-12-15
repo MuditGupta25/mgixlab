@@ -38,6 +38,7 @@ class McuExecutionReport:
     spi_transactions: list[dict[str, Any]] = field(default_factory=list)
     virtual_displays: dict[str, dict[str, Any]] = field(default_factory=dict)
     neopixel_state: dict[str, Any] = field(default_factory=dict)
+    tm1637_state: dict[str, Any] = field(default_factory=dict)
     pin_drives: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -668,6 +669,98 @@ class NeoPixelController:
         })
 
 
+
+
+class Tm1637DisplayController:
+    _DIGIT_SEG = {
+        0: 0x3F, 1: 0x06, 2: 0x5B, 3: 0x4F, 4: 0x66,
+        5: 0x6D, 6: 0x7D, 7: 0x07, 8: 0x7F, 9: 0x6F,
+        10: 0x77, 11: 0x7C, 12: 0x39, 13: 0x5E, 14: 0x79, 15: 0x71,
+    }
+
+    def __init__(self, mcu: "VirtualMicrocontroller", clk_pin: Any = 2, dio_pin: Any = 3):
+        self.mcu = mcu
+        self.clk_id = mcu.normalize_pin(clk_pin) or "D2"
+        self.dio_id = mcu.normalize_pin(dio_pin) or "D3"
+        self.segments: list[int] = [0, 0, 0, 0]
+        self.brightness: int = 7
+        self.on: bool = True
+        self.colon: bool = False
+        self.mcu.pin_mode(self.clk_id, "OUTPUT")
+        self.mcu.pin_mode(self.dio_id, "OUTPUT")
+
+    def _commit(self):
+        segs = [int(x) & 0xFF for x in self.segments[:4]]
+        colon_on = bool(self.colon or (segs[1] & 0x80))
+        if colon_on:
+            segs[1] |= 0x80
+        else:
+            segs[1] &= 0x7F
+        entry = {
+            "time_ms": round(self.mcu.time_ms, 3),
+            "clk_pin": self.clk_id,
+            "dio_pin": self.dio_id,
+            "segments": list(segs),
+            "colon": colon_on,
+            "brightness": int(self.brightness),
+            "on": bool(self.on),
+        }
+        key = f"{self.clk_id}:{self.dio_id}"
+        self.mcu.tm1637_by_pins[key] = dict(entry)
+        self.mcu.tm1637_frames.append(entry)
+
+    def setBrightness(self, b: Any, on: Any = True):
+        self.brightness = max(0, min(7, int(b) & 0x07))
+        self.on = bool(on)
+        self._commit()
+
+    def clear(self):
+        self.segments = [0, 0, 0, 0]
+        self.colon = False
+        self._commit()
+
+    def encodeDigit(self, d: Any) -> int:
+        return self._DIGIT_SEG.get(int(d) & 0x0F, 0)
+
+    def setSegments(self, segs: Any, length: Any = 4, pos: Any = 0):
+        arr = list(segs) if isinstance(segs, (list, tuple)) else [int(segs)]
+        n_len = max(0, min(4, int(length)))
+        start = max(0, min(3, int(pos)))
+        for idx in range(min(n_len, len(arr))):
+            if start + idx < 4:
+                self.segments[start + idx] = int(arr[idx]) & 0xFF
+        self.colon = bool(self.segments[1] & 0x80)
+        self._commit()
+
+    def showNumberDecEx(self, num: Any, dots: Any = 0, leading_zero: Any = False, length: Any = 4, pos: Any = 0):
+        val = int(num)
+        neg = val < 0
+        aval = abs(val)
+        n_len = max(1, min(4, int(length)))
+        start = max(0, min(3, int(pos)))
+        lz = bool(leading_zero)
+        dot_mask = int(dots) & 0xFF
+        digits = [0] * n_len
+        for i in range(n_len - 1, -1, -1):
+            d = aval % 10
+            aval //= 10
+            if d == 0 and aval == 0 and i < n_len - 1 and not lz:
+                digits[i] = 0x40 if (neg and i == 0) else 0x00
+            else:
+                digits[i] = self._DIGIT_SEG.get(d, 0)
+        for i in range(n_len):
+            if start + i < 4:
+                b = digits[i]
+                if dot_mask & (0x80 >> (start + i)):
+                    b |= 0x80
+                self.segments[start + i] = b
+        self.colon = bool((dot_mask & 0x40) or (self.segments[1] & 0x80))
+        self._commit()
+
+    def showNumberDec(self, num: Any, leading_zero: Any = False, length: Any = 4, pos: Any = 0):
+        self.showNumberDecEx(num, 0, leading_zero, length, pos)
+
+
 class DhtSensorController:
     def __init__(self, mcu: "VirtualMicrocontroller", pin: Any = 2, dtype: Any = 22):
         self.mcu = mcu
@@ -823,6 +916,8 @@ class VirtualMicrocontroller:
         self.spi = VirtualSpiBus(self)
         self.peripherals = list(peripherals or [])
         self.neopixel_frames: list[dict[str, Any]] = []
+        self.tm1637_frames: list[dict[str, Any]] = []
+        self.tm1637_by_pins: dict[str, dict[str, Any]] = {}
         self.interrupts: dict[str, dict[str, Any]] = {}
 
     def clone(self) -> "VirtualMicrocontroller":
@@ -839,6 +934,8 @@ class VirtualMicrocontroller:
         dst.pwm_epochs_ms = dict(self.pwm_epochs_ms)
         dst.servo_events = [dict(x) for x in self.servo_events]
         dst.neopixel_frames = list(self.neopixel_frames)
+        dst.tm1637_frames = list(self.tm1637_frames)
+        dst.tm1637_by_pins = {k: dict(v) for k, v in self.tm1637_by_pins.items()}
         dst.interrupts = {k: dict(v) for k, v in self.interrupts.items()}
         servos_copy: dict[str, ServoController] = {}
         for s_name, s_obj in self.servos.items():
@@ -1338,6 +1435,12 @@ class VirtualMicrocontroller:
                 "brightness": last_np.get("brightness", 100.0),
                 "frames": self.neopixel_frames,
             }
+        tm1637_state = {}
+        if self.tm1637_by_pins or self.tm1637_frames:
+            tm1637_state = {
+                "by_pins": {k: dict(v) for k, v in self.tm1637_by_pins.items()},
+                "frames": list(self.tm1637_frames),
+            }
 
         serialized_drives = [
             {
@@ -1364,6 +1467,7 @@ class VirtualMicrocontroller:
             spi_transactions=self.spi.transactions,
             virtual_displays=virtual_displays,
             neopixel_state=neopixel_state,
+            tm1637_state=tm1637_state,
             pin_drives=serialized_drives,
         )
 

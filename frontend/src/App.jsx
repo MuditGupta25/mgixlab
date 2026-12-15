@@ -693,11 +693,12 @@ export default function App() {
     const totalRunFrames = Math.max(1, Math.round((targetStopSimT - runStartSimT) / STEP_DT));
     let epochStartSimT = runStartSimT;
     let epochFramesNeeded = totalRunFrames;
+    let totalRenderedInRun = 0;
     let prerollReleased = false;
     let requiredPrerollFrames = Math.min(totalRunFrames, 5);
     const TARGET_BUFFER_FRAMES = totalRunFrames;
-    const MAX_WINDOW = 8;
-    const HARD_MAX_TOTAL_FLIGHT = 14;
+    const MAX_WINDOW = 3;
+    const HARD_MAX_TOTAL_FLIGHT = 6;
 
     const updatePrerollBudget = (readyCount) => {
       const frameBudgetMs = STEP_DT * 1000;
@@ -762,7 +763,7 @@ export default function App() {
       if (simSessionRef.current.needsReset) {
         epochStartSimT = 0;
       } else if (playoutQueue.length > 0) {
-        const lastQueued = playoutQueue[playoutQueue.length - 1]?.res?.sim_time;
+        const lastQueued = extractFrameSimTime(playoutQueue[playoutQueue.length - 1]?.res);
         epochStartSimT = typeof lastQueued === "number" ? lastQueued : (simSessionRef.current.simTime || 0);
       } else {
         epochStartSimT = simSessionRef.current.simTime || 0;
@@ -877,20 +878,28 @@ export default function App() {
         });
     };
 
+    const extractFrameSimTime = (payload) => {
+      if (typeof payload?.sim_time === "number") return payload.sim_time;
+      if (typeof payload?.result?.sim_time === "number") return payload.result.sim_time;
+      return null;
+    };
+
     const computePlayoutWaitMs = (item) => {
       const now = performance.now();
-      const simT = typeof item.res?.sim_time === "number" ? item.res.sim_time : null;
+      const simT = extractFrameSimTime(item.res);
       if (
         item.wasReset ||
         item.isFirstInEpoch ||
         playoutWallOrigin === null ||
-        playoutSimOrigin === null ||
-        simT === null ||
-        simT < playoutSimOrigin
+        playoutSimOrigin === null
       ) {
         return 0;
       }
-      const targetWall = playoutWallOrigin + (simT - playoutSimOrigin) * 1000;
+      const elapsedSimSec =
+        simT !== null && simT >= playoutSimOrigin
+          ? simT - playoutSimOrigin
+          : renderedInEpoch * STEP_DT;
+      const targetWall = playoutWallOrigin + elapsedSimSec * 1000;
       return Math.max(0, targetWall - now);
     };
 
@@ -899,7 +908,7 @@ export default function App() {
       if (cancelled || !prerollReleased || playoutQueue.length === 0) return;
 
       const item = playoutQueue.shift();
-      const simT = typeof item.res?.sim_time === "number" ? item.res.sim_time : null;
+      const simT = extractFrameSimTime(item.res);
       if (
         item.wasReset ||
         item.isFirstInEpoch ||
@@ -907,16 +916,18 @@ export default function App() {
         playoutSimOrigin === null ||
         (simT !== null && simT < playoutSimOrigin)
       ) {
-        if (simT !== null) {
-          playoutWallOrigin = performance.now();
-          playoutSimOrigin = simT;
-        }
+        playoutWallOrigin = performance.now();
+        playoutSimOrigin = simT !== null ? simT : runStartSimT + STEP_DT;
       }
 
       renderedInEpoch += 1;
+      totalRenderedInRun += 1;
       applyOrderedFrame(item.res, item.wasReset);
 
-      if (simT !== null && simT >= targetStopSimT - 1e-4) {
+      const reachedTarget =
+        (simT !== null && simT >= targetStopSimT - 1e-4) ||
+        (allTargetFramesReceived && playoutQueue.length === 0);
+      if (reachedTarget) {
         playoutQueue.length = 0;
         simSessionRef.current.pausedFrames = [];
         simTargetEndTimeRef.current = null;
@@ -937,26 +948,34 @@ export default function App() {
       if (reqEpoch > activeRenderEpoch) {
         if (reqSeq !== 1) return;
         activeRenderEpoch = reqEpoch;
-        playoutQueue.length = 0;
-        playoutWallOrigin = null;
-        playoutSimOrigin = null;
-        if (playoutTimer !== null) {
-          clearTimeout(playoutTimer);
-          playoutTimer = null;
+        if (wasReset) {
+          playoutQueue.length = 0;
+          playoutWallOrigin = null;
+          playoutSimOrigin = null;
+          if (playoutTimer !== null) {
+            clearTimeout(playoutTimer);
+            playoutTimer = null;
+          }
         }
       }
 
-      playoutQueue.push({ res, wasReset, isFirstInEpoch: reqSeq === 1 });
-      const frameSimT = typeof res?.sim_time === "number" ? res.sim_time : null;
+      const frameSimT = extractFrameSimTime(res);
+      const lastQueuedT = playoutQueue.length > 0
+        ? extractFrameSimTime(playoutQueue[playoutQueue.length - 1]?.res)
+        : null;
+      if (!wasReset && frameSimT !== null && lastQueuedT !== null && frameSimT <= lastQueuedT + 1e-5) {
+        return;
+      }
+
+      playoutQueue.push({
+        res,
+        wasReset,
+        isFirstInEpoch: reqSeq === 1 && playoutQueue.length === 0 && totalRenderedInRun === 0,
+      });
       if (frameSimT !== null && frameSimT >= targetStopSimT - 1e-4) {
         allTargetFramesReceived = true;
       }
-      const totalProduced = Math.min(
-        totalRunFrames,
-        frameSimT !== null
-          ? Math.max(1, Math.round((frameSimT - runStartSimT) / STEP_DT))
-          : (renderedInEpoch + playoutQueue.length)
-      );
+      const totalProduced = Math.min(totalRunFrames, totalRenderedInRun + playoutQueue.length);
       updatePrerollBudget(totalProduced);
 
       const hasThroughputSample = totalSteadyCompleted >= 4 || totalProduced >= totalRunFrames;
@@ -1058,7 +1077,7 @@ export default function App() {
       } else {
         epochSig.addEventListener("abort", onEpochAbort, { once: true });
       }
-      const timeoutMs = reqSeq === 1 ? 20000 : 6000;
+      const timeoutMs = reqSeq === 1 ? 45000 : Math.max(30000, Math.ceil(sustainedStepMs * (MAX_WINDOW + 3) * 3));
       const reqTimeout = setTimeout(() => reqCtrl.abort(), timeoutMs);
 
       fetch(`${base}/api/sim/step`, {
@@ -1205,7 +1224,7 @@ export default function App() {
       Array.isArray(savedPausedFrames)
     )
       ? savedPausedFrames.filter((item) => {
-          const t = item?.res?.sim_time;
+          const t = extractFrameSimTime(item?.res);
           return typeof t !== "number" || t <= targetStopSimT + 1e-4;
         })
       : [];
@@ -1218,7 +1237,7 @@ export default function App() {
           isFirstInEpoch: idx === 0,
         });
       });
-      const lastSavedT = usablePausedFrames[usablePausedFrames.length - 1]?.res?.sim_time;
+      const lastSavedT = extractFrameSimTime(usablePausedFrames[usablePausedFrames.length - 1]?.res);
       if (typeof lastSavedT === "number") {
         epochStartSimT = lastSavedT;
         epochFramesNeeded = Math.max(0, Math.round((targetStopSimT - epochStartSimT) / STEP_DT));

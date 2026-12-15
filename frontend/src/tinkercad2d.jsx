@@ -885,6 +885,86 @@ function NeoPixelRingOverlay({ state = {}, comp, w, h }) {
   );
 }
 
+function Tm1637Overlay({ state, w, h }) {
+  const tl = Array.isArray(state.timeline) ? state.timeline : [];
+  const [frameIdx, setFrameIdx] = useState(0);
+
+  useEffect(() => {
+    setFrameIdx(0);
+    if (tl.length <= 1) return;
+    const stepMs = Math.max(60, Math.floor(1400 / tl.length));
+    const id = setInterval(() => {
+      setFrameIdx((prev) => (prev + 1) % tl.length);
+    }, stepMs);
+    return () => clearInterval(id);
+  }, [state.timeline]);
+
+  const activeFrame = tl.length > 0 ? tl[frameIdx % tl.length] : null;
+  const powered = Boolean(activeFrame ? activeFrame.powered : state.powered);
+  const dispOn = powered && (activeFrame ? activeFrame.on !== false : state.on !== false);
+  const segBytes = Array.isArray(activeFrame?.segments)
+    ? activeFrame.segments
+    : Array.isArray(state.segments)
+    ? state.segments
+    : [0, 0, 0, 0];
+  const colonOn = dispOn && Boolean(activeFrame ? activeFrame.colon : state.colon);
+  const brightLevel = Number(activeFrame?.brightness !== undefined ? activeFrame.brightness : state.brightness ?? 7);
+  const opacity = dispOn ? Math.max(0.38, Math.min(1.0, 0.38 + (brightLevel / 7) * 0.62)) : 0;
+
+  // Same beveled 7-segment polygon geometry (SEVEN_SEG_NORM_POLYS) used by SevenSegmentOverlay
+  const BIT_TO_SEG = [
+    [0x01, "a"],
+    [0x02, "b"],
+    [0x04, "c"],
+    [0x08, "d"],
+    [0x10, "e"],
+    [0x20, "f"],
+    [0x40, "g"],
+  ];
+
+  const slotXNorm = [0.112, 0.298, 0.532, 0.718];
+  const slotW = w * 0.168;
+  const winY = h * 0.175;
+  const winH = h * 0.65;
+
+  const polyPath = (pts, dx) =>
+    pts
+      .map(([nx, ny], idx) => `${idx === 0 ? "M" : "L"} ${(dx + nx * slotW).toFixed(2)},${(winY + ny * winH).toFixed(2)}`)
+      .join(" ") + " Z";
+
+  return (
+    <g pointerEvents="none">
+      {[0, 1, 2, 3].map((dIdx) => {
+        const mask = dispOn ? Number(segBytes[dIdx] || 0) : 0;
+        const dx = w * slotXNorm[dIdx];
+        return (
+          <g key={dIdx} opacity={dispOn ? opacity : 1}>
+            {BIT_TO_SEG.map(([bit, segKey]) => {
+              const pts = SEVEN_SEG_NORM_POLYS[segKey];
+              if (!pts) return null;
+              const d = polyPath(pts, dx);
+              const isOn = Boolean(mask & bit);
+              if (!isOn) {
+                return <path key={segKey} d={d} fill="#260707" opacity={0.55} />;
+              }
+              return (
+                <g key={segKey}>
+                  <path d={d} fill="#ef4444" opacity={0.45} stroke="#ef4444" strokeWidth={2.4} strokeLinejoin="round" />
+                  <path d={d} fill="#ff3b3b" stroke="#fecaca" strokeWidth={0.35} />
+                </g>
+              );
+            })}
+          </g>
+        );
+      })}
+      <g opacity={colonOn ? opacity : 0.45}>
+        <circle cx={w * 0.503} cy={h * 0.395} r={Math.max(1.5, w * 0.013)} fill={colonOn ? "#ff3b3b" : "#260707"} />
+        <circle cx={w * 0.495} cy={h * 0.595} r={Math.max(1.5, w * 0.013)} fill={colonOn ? "#ff3b3b" : "#260707"} />
+      </g>
+    </g>
+  );
+}
+
 function SevenSegmentOverlay({ state, w, h }) {
   const tl = Array.isArray(state.timeline) ? state.timeline : [];
   const [frameIdx, setFrameIdx] = useState(0);
@@ -1489,7 +1569,10 @@ const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, mo
     return <OledDisplayOverlay state={state} w={w} h={h} />;
   }
 
-  // 9. 7-Segment Display
+  // 9. TM1637 4-Digit Display & Single 7-Segment Display
+  if (kind === "tm1637" || modelId === "display.tm1637") {
+    return <Tm1637Overlay state={state} w={w} h={h} />;
+  }
   if (kind === "seven_segment" || modelId === "display.seven_segment") {
     return <SevenSegmentOverlay state={state} w={w} h={h} />;
   }
