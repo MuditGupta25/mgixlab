@@ -160,6 +160,12 @@ function formatComponentStateSummary(st) {
     const dStr = st.digit ? `Digit "${st.digit}" · ` : "";
     return active.length ? `${dStr}Segments: ${active.join("")}` : "OFF (All segments low)";
   }
+  if (st.kind === "max7219_matrix") {
+    const lit = Array.isArray(st.rows)
+      ? st.rows.reduce((acc, b) => acc + (Number(b) & 0xff).toString(2).split("1").length - 1, 0)
+      : 0;
+    return st.powered ? (st.on ? `Powered (Active) · ${lit}/64 LEDs` : "Powered (Standby)") : "Unpowered";
+  }
   if (st.kind === "tm1637") {
     const SEG_DEC = { 63: "0", 6: "1", 91: "2", 79: "3", 102: "4", 109: "5", 125: "6", 7: "7", 127: "8", 111: "9", 119: "A", 124: "b", 57: "C", 94: "d", 121: "E", 113: "F", 64: "-", 0: " " };
     const rawSegs = (Array.isArray(st.segments) ? st.segments : [0, 0, 0, 0]).slice(0, 4);
