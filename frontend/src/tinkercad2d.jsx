@@ -1713,6 +1713,11 @@ const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, mo
     modelId === "source.current_ideal";
 
   if (isVoltmeter || isAmmeter || isVoltSource || isCurrSource) {
+    // In OFF / paused mode, do not display 0 on Voltmeter or Ammeter
+    if ((isVoltmeter || isAmmeter) && !isSimRunning && !state?.powered) {
+      return null;
+    }
+
     const rawVal = isVoltSource
       ? Number(state?.voltage ?? state?.v_out ?? comp?.parameters?.voltage ?? comp?.initialState?.voltage ?? 5.0)
       : isCurrSource
@@ -1779,49 +1784,59 @@ const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, mo
       " ": [],
     };
 
-    // Exact pixel-measured ink boxes mapped through SEVEN_SEG_NORM_POLYS active bounds
-    // Voltmeter/Ammeter trimmed PNG: 3-digit ink spans x=[0.0878..0.7171], y=[0.0707..0.4420]
-    // Voltage/Current Source trimmed PNG: readout screen ink spans x=[0.660..0.926], y=[0.422..0.568]
-    const inkX0 = isVoltSource || isCurrSource ? w * 0.660 : w * 0.0878;
-    const inkTotalW = isVoltSource || isCurrSource ? w * 0.266 : w * 0.6293;
-    const inkY0 = isVoltSource || isCurrSource ? h * 0.422 : h * 0.0707;
-    const inkH = isVoltSource || isCurrSource ? h * 0.146 : h * 0.3713;
+    const segFill = isAmmeter ? "#22c55e" : "#ff3b3b";
+    const segStroke = isAmmeter ? "rgba(74, 222, 128, 0.45)" : "rgba(255, 68, 68, 0.45)";
 
-    const digitInkW = (kPrefix ? inkTotalW * 0.84 : inkTotalW) / 3;
-    const slotW = digitInkW / 0.70044;
+    const meterGeo = isVoltmeter
+      ? {'x0s': [0.09238, 0.27021, 0.44919], 'glyphW': 0.14588, 'y0': 0.13261, 'h': 0.25246, 'slant': 0.01463}
+      : isAmmeter
+      ? {'x0s': [0.09238, 0.27021, 0.44919], 'glyphW': 0.14588, 'y0': 0.13261, 'h': 0.25246, 'slant': 0.01463}
+      : { x0s: [0.662, 0.752, 0.842], glyphW: 0.076, y0: 0.422, h: 0.146, slant: 0.008 };
+
+    const glyphW = meterGeo.glyphW * w;
+    const slotW = glyphW / 0.70044;
+    const inkY0 = meterGeo.y0 * h;
+    const inkH = meterGeo.h * h;
     const winH = inkH / 0.61342;
     const winY = inkY0 - 0.19329 * winH;
-    const dotR = isVoltSource || isCurrSource ? Math.max(0.95, w * 0.009) : Math.max(1.3, w * 0.013);
+    const slantPx = meterGeo.slant * w;
+    const gapW = (meterGeo.x0s[1] - meterGeo.x0s[0] - meterGeo.glyphW) * w;
+    const dotR = isVoltSource || isCurrSource ? Math.max(0.95, w * 0.009) : Math.max(1.4, w * 0.014);
 
     return (
       <g pointerEvents="none">
         {digits.map((ch, idx) => {
           const lit = new Set(SEG_MAP[ch] || []);
-          const dx = inkX0 + idx * digitInkW - 0.14868 * slotW;
+          const glyphX0 = meterGeo.x0s[idx] * w;
+          const dx = glyphX0 - 0.14868 * slotW;
           return (
             <g key={idx}>
               {Object.entries(SEVEN_SEG_NORM_POLYS).map(([segKey, pts]) => {
                 const isOn = lit.has(segKey);
                 if (!isOn) return null;
                 const polyStr = pts
-                  .map(([nx, ny]) => `${(dx + nx * slotW).toFixed(2)},${(winY + ny * winH).toFixed(2)}`)
+                  .map(([nx, ny]) => {
+                    const yPos = winY + ny * winH;
+                    const yFrac = Math.max(0, Math.min(1, (yPos - inkY0) / Math.max(1, inkH)));
+                    const shearX = (0.5 - yFrac) * slantPx;
+                    return `${(dx + nx * slotW + shearX).toFixed(2)},${yPos.toFixed(2)}`;
+                  })
                   .join(" ");
                 return (
                   <polygon
                     key={segKey}
                     points={polyStr}
-                    fill="#ff3b3b"
-                    stroke="rgba(255, 68, 68, 0.45)"
-                    strokeWidth={isVoltSource || isCurrSource ? 0.45 : 0.7}
+                    fill={segFill}
+                    stroke="none" 
                   />
                 );
               })}
               {dpIdx === idx && (
                 <circle
-                  cx={dx + slotW * 0.88}
-                  cy={winY + winH * 0.79}
+                  cx={glyphX0 + glyphW + Math.max(1.2, gapW * 0.42)}
+                  cy={inkY0 + inkH * 0.94}
                   r={dotR}
-                  fill="#ff3b3b"
+                  fill={segFill}
                 />
               )}
             </g>
@@ -1829,11 +1844,11 @@ const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, mo
         })}
         {kPrefix && (
           <text
-            x={inkX0 + inkTotalW * 0.92}
-            y={inkY0 + inkH * 0.92}
-            textAnchor="middle"
-            fill="#ff3b3b"
-            fontSize={isVoltSource || isCurrSource ? 6.5 : 9.5}
+            x={(meterGeo.x0s[2] + meterGeo.glyphW) * w + 2}
+            y={inkY0 + inkH * 0.94}
+            textAnchor="start"
+            fill={segFill}
+            fontSize={isVoltSource || isCurrSource ? 6.5 : 9.0}
             fontFamily="monospace"
             fontWeight="900"
           >

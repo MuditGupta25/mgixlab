@@ -6,7 +6,7 @@ export default {
   "breadboardMountable": false,
   "width": 104,
   "height": 104,
-  "imageUrl": "/components/voltmeter.png",
+  "imageUrl": "/components/voltmeter.png?v=3",
   "hitbox": {
     "x": 12,
     "y": 8,

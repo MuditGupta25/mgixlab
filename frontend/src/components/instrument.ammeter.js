@@ -6,7 +6,7 @@ export default {
   "breadboardMountable": false,
   "width": 104,
   "height": 104,
-  "imageUrl": "/components/ammeter.png",
+  "imageUrl": "/components/ammeter.png?v=3",
   "hitbox": {
     "x": 12,
     "y": 8,
