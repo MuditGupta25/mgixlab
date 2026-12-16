@@ -546,26 +546,10 @@ const PRECALIBRATED = {
       "imgH": 868
     },
     "ports": {
-      "gnd": {
-        "x": 38.2,
-        "y": 7.8,
-        "label": "GND"
-      },
-      "vcc": {
-        "x": 49.1,
-        "y": 7.8,
-        "label": "VCC"
-      },
-      "scl": {
-        "x": 60,
-        "y": 7.8,
-        "label": "SCL"
-      },
-      "sda": {
-        "x": 70.9,
-        "y": 7.8,
-        "label": "SDA"
-      }
+      "gnd": { "x": 39.4, "y": 104.6, "label": "GND" },
+      "vcc": { "x": 49.1, "y": 104.6, "label": "VCC" },
+      "scl": { "x": 59.1, "y": 104.9, "label": "SCL" },
+      "sda": { "x": 69.1, "y": 104.9, "label": "SDA" }
     }
   },
   "display.rgb_led": {
@@ -9340,8 +9324,8 @@ const PRECALIBRATED = {
   "switch.keypad_4x4": {
     "width": 116,
     "height": 175,
-    "origWidth": 128,
-    "origHeight": 194,
+    "origWidth": 116,
+    "origHeight": 175,
     "trim": {
       "x": 15,
       "y": 23,
@@ -9351,46 +9335,14 @@ const PRECALIBRATED = {
       "imgH": 868
     },
     "ports": {
-      "r1": {
-        "x": 43.3,
-        "y": 166.3,
-        "label": "R1"
-      },
-      "r2": {
-        "x": 47.4,
-        "y": 166.3,
-        "label": "R2"
-      },
-      "r3": {
-        "x": 51.6,
-        "y": 166.3,
-        "label": "R3"
-      },
-      "r4": {
-        "x": 55.8,
-        "y": 166.3,
-        "label": "R4"
-      },
-      "c1": {
-        "x": 60,
-        "y": 166.3,
-        "label": "C1"
-      },
-      "c2": {
-        "x": 64.2,
-        "y": 166.3,
-        "label": "C2"
-      },
-      "c3": {
-        "x": 68.3,
-        "y": 166.3,
-        "label": "C3"
-      },
-      "c4": {
-        "x": 72.5,
-        "y": 166.3,
-        "label": "C4"
-      }
+      "r1": { "x": 43.1, "y": 170.3, "label": "R1" },
+      "r2": { "x": 46.9, "y": 170.3, "label": "R2" },
+      "r3": { "x": 51.1, "y": 170.3, "label": "R3" },
+      "r4": { "x": 55.7, "y": 170.3, "label": "R4" },
+      "c1": { "x": 60, "y": 170.3, "label": "C1" },
+      "c2": { "x": 63.7, "y": 170.3, "label": "C2" },
+      "c3": { "x": 68.3, "y": 170.3, "label": "C3" },
+      "c4": { "x": 73.7, "y": 170.6, "label": "C4" }
     }
   },
   "switch.push_button_no": {
