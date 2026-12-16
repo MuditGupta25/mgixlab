@@ -886,32 +886,45 @@ function NeoPixelRingOverlay({ state = {}, comp, w, h }) {
 }
 
 function Tm1637Overlay({ state, w, h }) {
-  const tl = Array.isArray(state.timeline) ? state.timeline : [];
+  const tl = Array.isArray(state?.timeline) ? state.timeline : [];
+  const tlLen = tl.length;
   const [frameIdx, setFrameIdx] = useState(0);
 
   useEffect(() => {
-    setFrameIdx(0);
-    if (tl.length <= 1) return;
-    const stepMs = Math.max(60, Math.floor(1400 / tl.length));
+    if (tlLen <= 1) {
+      setFrameIdx(0);
+      return;
+    }
+    const stepMs = Math.max(60, Math.floor(1200 / tlLen));
     const id = setInterval(() => {
-      setFrameIdx((prev) => (prev + 1) % tl.length);
+      setFrameIdx((prev) => (prev + 1) % tlLen);
     }, stepMs);
     return () => clearInterval(id);
-  }, [state.timeline]);
+  }, [tlLen]);
 
-  const activeFrame = tl.length > 0 ? tl[frameIdx % tl.length] : null;
-  const powered = Boolean(activeFrame ? activeFrame.powered : state.powered);
-  const dispOn = powered && (activeFrame ? activeFrame.on !== false : state.on !== false);
-  const segBytes = Array.isArray(activeFrame?.segments)
-    ? activeFrame.segments
-    : Array.isArray(state.segments)
-    ? state.segments
-    : [0, 0, 0, 0];
-  const colonOn = dispOn && Boolean(activeFrame ? activeFrame.colon : state.colon);
-  const brightLevel = Number(activeFrame?.brightness !== undefined ? activeFrame.brightness : state.brightness ?? 7);
-  const opacity = dispOn ? Math.max(0.38, Math.min(1.0, 0.38 + (brightLevel / 7) * 0.62)) : 0;
+  const activeFrame = tlLen > 0 ? tl[frameIdx % tlLen] : null;
+  const stateSegs = Array.isArray(state?.segments) ? state.segments : [0, 0, 0, 0];
+  const frameSegs = Array.isArray(activeFrame?.segments) ? activeFrame.segments : null;
+  const frameHasLit = Array.isArray(frameSegs) && frameSegs.some((b) => (Number(b) & 0xff) !== 0);
+  const segBytes = frameHasLit ? frameSegs : stateSegs;
 
-  // Same beveled 7-segment polygon geometry (SEVEN_SEG_NORM_POLYS) used by SevenSegmentOverlay
+  const hasLitSegs = segBytes.some((b) => (Number(b) & 0xff) !== 0);
+  const rawPowered = activeFrame?.powered !== undefined ? activeFrame.powered : state?.powered;
+  const rawOn = activeFrame?.on !== undefined ? activeFrame.on : state?.on;
+  const dispOn = rawOn !== false && (Boolean(rawPowered) || hasLitSegs);
+
+  const dotsArr = Array.isArray(activeFrame?.dots)
+    ? activeFrame.dots
+    : Array.isArray(state?.dots)
+    ? state.dots
+    : [false, false, false, false];
+  const rawColon = activeFrame?.colon !== undefined ? activeFrame.colon : state?.colon;
+  const colonOn = dispOn && (Boolean(rawColon) || Boolean(Number(segBytes[1] || 0) & 0x80));
+  const brightLevel = Number(
+    activeFrame?.brightness !== undefined ? activeFrame.brightness : state?.brightness ?? 7
+  );
+  const opacity = dispOn ? Math.max(0.45, Math.min(1.0, 0.45 + (brightLevel / 7) * 0.55)) : 0;
+
   const BIT_TO_SEG = [
     [0x01, "a"],
     [0x02, "b"],
@@ -922,10 +935,15 @@ function Tm1637Overlay({ state, w, h }) {
     [0x40, "g"],
   ];
 
-  const slotXNorm = [0.112, 0.298, 0.532, 0.718];
-  const slotW = w * 0.168;
-  const winY = h * 0.175;
-  const winH = h * 0.65;
+  // Exact pixel-calibrated mapping from tm1637-display.png trimmed bbox (820x508)
+  // SEVEN_SEG_NORM_POLYS active ink spans nx=[0.14868..0.84912] (0.70044), ny=[0.19329..0.80671] (0.61342)
+  const digitInkX0 = [0.1573, 0.3390, 0.5195, 0.7000];
+  const slotW = (0.1415 / 0.70044) * w;
+  const winH = (0.3661 / 0.61342) * h;
+  const winY = (0.2205 - 0.19329 * (0.3661 / 0.61342)) * h;
+  const dotCxNorm = [0.3165, 0.4912, 0.6787, 0.8573];
+  const dotCy = 0.5807 * h;
+  const dotR = Math.max(1.35, w * 0.0116);
 
   const polyPath = (pts, dx) =>
     pts
@@ -935,8 +953,11 @@ function Tm1637Overlay({ state, w, h }) {
   return (
     <g pointerEvents="none">
       {[0, 1, 2, 3].map((dIdx) => {
-        const mask = dispOn ? Number(segBytes[dIdx] || 0) : 0;
-        const dx = w * slotXNorm[dIdx];
+        const rawByte = dispOn ? Number(segBytes[dIdx] || 0) : 0;
+        const mask = rawByte & 0x7f;
+        const dotOn = dispOn && (Boolean(rawByte & 0x80) || Boolean(dotsArr[dIdx]));
+        const dx = (digitInkX0[dIdx] - 0.14868 * (0.1415 / 0.70044)) * w;
+        const dotCx = dotCxNorm[dIdx] * w;
         return (
           <g key={dIdx} opacity={dispOn ? opacity : 1}>
             {BIT_TO_SEG.map(([bit, segKey]) => {
@@ -944,23 +965,29 @@ function Tm1637Overlay({ state, w, h }) {
               if (!pts) return null;
               const d = polyPath(pts, dx);
               const isOn = Boolean(mask & bit);
-              if (!isOn) {
-                return <path key={segKey} d={d} fill="#260707" opacity={0.55} />;
-              }
+              if (!isOn) return null;
               return (
                 <g key={segKey}>
-                  <path d={d} fill="#ef4444" opacity={0.45} stroke="#ef4444" strokeWidth={2.4} strokeLinejoin="round" />
+                  <path d={d} fill="#ef4444" opacity={0.45} stroke="#ef4444" strokeWidth={2.0} strokeLinejoin="round" />
                   <path d={d} fill="#ff3b3b" stroke="#fecaca" strokeWidth={0.35} />
                 </g>
               );
             })}
+            {dotOn && (
+              <g>
+                <circle cx={dotCx} cy={dotCy} r={dotR * 1.45} fill="#ef4444" opacity={0.45} />
+                <circle cx={dotCx} cy={dotCy} r={dotR} fill="#ff3b3b" stroke="#fecaca" strokeWidth={0.3} />
+              </g>
+            )}
           </g>
         );
       })}
-      <g opacity={colonOn ? opacity : 0.45}>
-        <circle cx={w * 0.503} cy={h * 0.395} r={Math.max(1.5, w * 0.013)} fill={colonOn ? "#ff3b3b" : "#260707"} />
-        <circle cx={w * 0.495} cy={h * 0.595} r={Math.max(1.5, w * 0.013)} fill={colonOn ? "#ff3b3b" : "#260707"} />
-      </g>
+      {colonOn && (
+        <g opacity={opacity}>
+          <circle cx={w * 0.4995} cy={h * 0.3304} r={dotR} fill="#ff3b3b" stroke="#fecaca" strokeWidth={0.3} />
+          <circle cx={w * 0.4973} cy={h * 0.5804} r={dotR} fill="#ff3b3b" stroke="#fecaca" strokeWidth={0.3} />
+        </g>
+      )}
     </g>
   );
 }
@@ -1673,9 +1700,25 @@ const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, mo
     );
   }
 
-  // 12. Digital Voltmeter & Ammeter Readouts (Auto-Ranging Red 7-Segment Panel Display)
-  if (kind === "voltmeter" || modelId === "instrument.voltmeter" || kind === "ammeter" || modelId === "instrument.ammeter") {
-    const rawVal = primarySmoothedVal;
+  // 12. Digital Voltmeter, Ammeter, Voltage Source & Current Source Readouts (No Backlight, Pixel-Aligned)
+  const isVoltmeter = kind === "voltmeter" || modelId === "instrument.voltmeter";
+  const isAmmeter = kind === "ammeter" || modelId === "instrument.ammeter";
+  const isVoltSource =
+    kind === "dc_supply" ||
+    kind === "voltage_source" ||
+    modelId === "source.dc_supply" ||
+    modelId === "source.voltage_ideal";
+  const isCurrSource =
+    kind === "current_source" ||
+    modelId === "source.current_ideal";
+
+  if (isVoltmeter || isAmmeter || isVoltSource || isCurrSource) {
+    const rawVal = isVoltSource
+      ? Number(state?.voltage ?? state?.v_out ?? comp?.parameters?.voltage ?? comp?.initialState?.voltage ?? 5.0)
+      : isCurrSource
+      ? Number(state?.current_a ?? state?.current ?? state?.i_out ?? comp?.parameters?.current ?? comp?.parameters?.current_a ?? comp?.initialState?.current ?? 1.0)
+      : primarySmoothedVal;
+
     const isNeg = rawVal < -1e-4;
     let absV = Math.abs(rawVal);
     let kPrefix = false;
@@ -1736,22 +1779,30 @@ const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, mo
       " ": [],
     };
 
-    const winX = w * 0.085;
-    const winY = h * 0.14;
-    const winW = w * 0.525;
-    const winH = h * 0.48;
-    const slotW = (kPrefix ? winW * 0.84 : winW) / 3;
+    // Exact pixel-measured ink boxes mapped through SEVEN_SEG_NORM_POLYS active bounds
+    // Voltmeter/Ammeter trimmed PNG: 3-digit ink spans x=[0.0878..0.7171], y=[0.0707..0.4420]
+    // Voltage/Current Source trimmed PNG: readout screen ink spans x=[0.660..0.926], y=[0.422..0.568]
+    const inkX0 = isVoltSource || isCurrSource ? w * 0.660 : w * 0.0878;
+    const inkTotalW = isVoltSource || isCurrSource ? w * 0.266 : w * 0.6293;
+    const inkY0 = isVoltSource || isCurrSource ? h * 0.422 : h * 0.0707;
+    const inkH = isVoltSource || isCurrSource ? h * 0.146 : h * 0.3713;
+
+    const digitInkW = (kPrefix ? inkTotalW * 0.84 : inkTotalW) / 3;
+    const slotW = digitInkW / 0.70044;
+    const winH = inkH / 0.61342;
+    const winY = inkY0 - 0.19329 * winH;
+    const dotR = isVoltSource || isCurrSource ? Math.max(0.95, w * 0.009) : Math.max(1.3, w * 0.013);
 
     return (
       <g pointerEvents="none">
-        <rect x={winX} y={winY} width={winW} height={winH} rx={2} fill="#180606" />
         {digits.map((ch, idx) => {
           const lit = new Set(SEG_MAP[ch] || []);
-          const dx = winX + idx * slotW;
+          const dx = inkX0 + idx * digitInkW - 0.14868 * slotW;
           return (
             <g key={idx}>
               {Object.entries(SEVEN_SEG_NORM_POLYS).map(([segKey, pts]) => {
                 const isOn = lit.has(segKey);
+                if (!isOn) return null;
                 const polyStr = pts
                   .map(([nx, ny]) => `${(dx + nx * slotW).toFixed(2)},${(winY + ny * winH).toFixed(2)}`)
                   .join(" ");
@@ -1759,18 +1810,18 @@ const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, mo
                   <polygon
                     key={segKey}
                     points={polyStr}
-                    fill={isOn ? "#ff2a2a" : "#360a0a"}
-                    stroke={isOn ? "rgba(255, 68, 68, 0.45)" : "none"}
-                    strokeWidth={isOn ? 0.7 : 0}
+                    fill="#ff3b3b"
+                    stroke="rgba(255, 68, 68, 0.45)"
+                    strokeWidth={isVoltSource || isCurrSource ? 0.45 : 0.7}
                   />
                 );
               })}
               {dpIdx === idx && (
                 <circle
-                  cx={dx + slotW * 0.90}
-                  cy={winY + winH * 0.78}
-                  r={1.4}
-                  fill="#ff2a2a"
+                  cx={dx + slotW * 0.88}
+                  cy={winY + winH * 0.79}
+                  r={dotR}
+                  fill="#ff3b3b"
                 />
               )}
             </g>
@@ -1778,11 +1829,11 @@ const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, mo
         })}
         {kPrefix && (
           <text
-            x={winX + winW * 0.91}
-            y={winY + winH * 0.76}
+            x={inkX0 + inkTotalW * 0.92}
+            y={inkY0 + inkH * 0.92}
             textAnchor="middle"
-            fill="#ff2a2a"
-            fontSize={9.5}
+            fill="#ff3b3b"
+            fontSize={isVoltSource || isCurrSource ? 6.5 : 9.5}
             fontFamily="monospace"
             fontWeight="900"
           >
@@ -2084,7 +2135,7 @@ const MemoPlacedPart = React.memo(function MemoPlacedPart({
           }}
         />
 
-        {/lcd|oled|seven_segment|motor|stepper|servo|voltmeter|ammeter|gas|ultrasonic|solenoid|buzzer|relay|potentiometer|switch|button|neopixel|rgb/i.test(modelId) && (
+        {/lcd|oled|tm1637|max7219|seven_segment|motor|stepper|servo|voltmeter|ammeter|supply|source|gas|ultrasonic|solenoid|buzzer|relay|potentiometer|switch|button|neopixel|rgb/i.test(modelId) && (
           <LiveComponentOverlay
             comp={comp}
             modelId={modelId}

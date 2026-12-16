@@ -160,6 +160,19 @@ function formatComponentStateSummary(st) {
     const dStr = st.digit ? `Digit "${st.digit}" · ` : "";
     return active.length ? `${dStr}Segments: ${active.join("")}` : "OFF (All segments low)";
   }
+  if (st.kind === "tm1637") {
+    const SEG_DEC = { 63: "0", 6: "1", 91: "2", 79: "3", 102: "4", 109: "5", 125: "6", 7: "7", 127: "8", 111: "9", 119: "A", 124: "b", 57: "C", 94: "d", 121: "E", 113: "F", 64: "-", 0: " " };
+    const rawSegs = (Array.isArray(st.segments) ? st.segments : [0, 0, 0, 0]).slice(0, 4);
+    const dotsArr = Array.isArray(st.dots) ? st.dots : [false, false, false, false];
+    const digs = rawSegs.map((b, i) => {
+      const ch = SEG_DEC[Number(b) & 0x7f] ?? "?";
+      const hasDot = Boolean(Number(b) & 0x80) || Boolean(dotsArr[i]);
+      return hasDot ? `${ch}.` : ch;
+    });
+    const sep = st.colon ? ":" : "";
+    const txt = `${digs[0]}${digs[1]}${sep}${digs[2]}${digs[3]}`;
+    return `${st.on === false ? "OFF" : txt} · Brightness ${st.brightness ?? 7}/7`;
+  }
   if (st.kind === "oled_display" || st.kind === "lcd_character") {
     const lines = (st.lines || []).filter(Boolean);
     return lines.length ? lines.join(" | ") : st.powered || st.backlight ? "Powered (Ready)" : "Unpowered";
