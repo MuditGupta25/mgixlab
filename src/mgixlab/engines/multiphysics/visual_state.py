@@ -404,6 +404,8 @@ def compute_component_visual_states(
     merged_np_state: dict[str, Any] = {}
     merged_tm1637_by_pins: dict[str, dict[str, Any]] = {}
     merged_tm1637_frames: list[dict[str, Any]] = []
+    merged_max7219_by_pins: dict[str, dict[str, Any]] = {}
+    merged_max7219_frames: list[dict[str, Any]] = []
     for m_tel in mcu_tel_map.values():
         vd = m_tel.get("virtual_displays") or {}
         if vd.get("oled", {}).get("lines"):
@@ -429,6 +431,13 @@ def compute_component_visual_states(
                     merged_tm1637_by_pins[str(pk)] = dict(pv)
             if isinstance(tm_st.get("frames"), list) and tm_st["frames"]:
                 merged_tm1637_frames.extend(tm_st["frames"])
+        if isinstance(m_tel.get("max7219_state"), dict):
+            mx_st = m_tel["max7219_state"]
+            if isinstance(mx_st.get("by_pins"), dict):
+                for pk, pv in mx_st["by_pins"].items():
+                    merged_max7219_by_pins[str(pk)] = dict(pv)
+            if isinstance(mx_st.get("frames"), list) and mx_st["frames"]:
+                merged_max7219_frames.extend(mx_st["frames"])
 
     def _eval_text_frames(frames: list[dict], fallback_lines: list[str]) -> list[list[str]]:
         if not sampled_times:
@@ -936,6 +945,91 @@ def compute_component_visual_states(
                 "colon": cur_colon,
                 "brightness": cur_bright,
                 "timeline": tm_tl,
+            }
+
+        elif model_id == "display.max7219_matrix":
+            vvcc = get_node_series(pnodes.get("vcc"))
+            vgnd = get_node_series(pnodes.get("gnd"))
+            v_sup = (vvcc[-1] - vgnd[-1]) if (vvcc and vgnd) else 0.0
+            wired_pwr = bool(pnodes.get("vcc") and pnodes.get("gnd") and pnodes.get("vcc") != pnodes.get("gnd"))
+            powered = (v_sup >= 2.5) or wired_pwr
+            n_din, n_cs, n_clk = pnodes.get("din"), pnodes.get("cs"), pnodes.get("clk")
+
+            norm_by_pins = {str(k).upper(): v for k, v in merged_max7219_by_pins.items()}
+            matched_slot = None
+            matched_frames = []
+            for m_meta in comp_meta.values():
+                if "mcu." not in str(m_meta.get("model_id", "")):
+                    continue
+                mp = m_meta.get("port_nodes") or {}
+                din_pins = [str(k).upper() for k, v in mp.items() if n_din and v == n_din]
+                cs_pins = [str(k).upper() for k, v in mp.items() if n_cs and v == n_cs]
+                clk_pins = [str(k).upper() for k, v in mp.items() if n_clk and v == n_clk]
+                for dp in din_pins:
+                    for sp in cs_pins:
+                        for cp in clk_pins:
+                            k_tri = f"{dp}:{sp}:{cp}"
+                            if k_tri in norm_by_pins:
+                                matched_slot = norm_by_pins[k_tri]
+                            for fr in merged_max7219_frames:
+                                if (
+                                    str(fr.get("din_pin", "")).upper() == dp
+                                    and str(fr.get("cs_pin", "")).upper() == sp
+                                    and str(fr.get("clk_pin", "")).upper() == cp
+                                ):
+                                    matched_frames.append(fr)
+
+            if matched_slot is None and norm_by_pins:
+                matched_slot = norm_by_pins.get("RAW:RAW:RAW") or next(iter(norm_by_pins.values()))
+            if not matched_frames and merged_max7219_frames:
+                matched_frames = [
+                    fr for fr in merged_max7219_frames
+                    if str(fr.get("din_pin", "")).upper() == "RAW"
+                ] or list(merged_max7219_frames)
+
+            if matched_slot is None and merged_max7219_by_pins:
+                matched_slot = next(iter(merged_max7219_by_pins.values()))
+            if not matched_frames and merged_max7219_frames:
+                matched_frames = list(merged_max7219_frames)
+
+            cur_rows = list((matched_slot or {}).get("rows") or [0] * 8)
+            cur_int = int((matched_slot or {}).get("intensity", 8))
+            cur_test = bool((matched_slot or {}).get("display_test", False))
+            disp_on = powered and bool((matched_slot or {}).get("on", True))
+
+            mx_tl = []
+            for t_s in sampled_times:
+                t_ms = t_s * 1000.0
+                r_now, i_now, dt_now, o_now = cur_rows, cur_int, cur_test, disp_on
+                if matched_frames:
+                    fr_pick = matched_frames[0]
+                    for fr in matched_frames:
+                        if float(fr.get("time_ms", 0.0)) <= t_ms + 1e-6:
+                            fr_pick = fr
+                        else:
+                            break
+                    r_now = list(fr_pick.get("rows") or r_now)
+                    i_now = int(fr_pick.get("intensity", i_now))
+                    dt_now = bool(fr_pick.get("display_test", dt_now))
+                    o_now = powered and bool(fr_pick.get("on", True))
+                mx_tl.append({
+                    "powered": powered,
+                    "on": o_now,
+                    "rows": r_now,
+                    "intensity": i_now,
+                    "display_test": dt_now,
+                })
+
+            states[comp_id] = {
+                "kind": "max7219_matrix",
+                "powered": powered,
+                "on": disp_on,
+                "status": "Powered (Active)" if disp_on else ("Powered (Standby)" if powered else "Unpowered"),
+                "vcc": round(v_sup if v_sup >= 2.5 else (5.0 if powered else 0.0), 2),
+                "rows": cur_rows,
+                "intensity": cur_int,
+                "display_test": cur_test,
+                "timeline": mx_tl,
             }
 
         elif model_id == "display.seven_segment":
