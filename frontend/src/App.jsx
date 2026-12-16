@@ -820,6 +820,11 @@ export default function App() {
         const nextCompStates = {};
         for (const [cid, st] of Object.entries(rawCompStates)) {
           const prevSt = prevCompStates[cid];
+          if (st?.rows && JSON.stringify(prevSt?.rows) !== JSON.stringify(st.rows)) {
+            anyCompChanged = true;
+            nextCompStates[cid] = st;
+            continue;
+          }
           if (prevSt && st && typeof st === "object" && typeof prevSt === "object") {
             const stKeys = Object.keys(st);
             const prevKeys = Object.keys(prevSt);
