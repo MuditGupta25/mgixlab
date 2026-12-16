@@ -2,7 +2,7 @@
 
 **Unified Electronics, Embedded Systems, and Mechatronics Experimentation Simulator**
 
-MGIXLAB is a local-first, offline desktop studio for building electronic circuits, writing microcontroller firmware, running real SPICE/Ngspice analog simulations, and inspecting live waveforms on a unified 2D canvas.
+MGIXLAB is a local-first, offline desktop studio for building electronic circuits, writing microcontroller firmware, running real SPICE/Ngspice analog simulations, and inspecting live waveforms on a unified 2D canvas. The app version for linux, windows, macOS is available in releases. The app is completely safe to download and open.
 
 ---
 
