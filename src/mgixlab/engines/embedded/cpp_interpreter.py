@@ -28,10 +28,10 @@ _KEYWORDS = {
     "const", "unsigned", "signed", "static", "volatile",
     "void", "int", "long", "float", "double", "bool", "boolean", "byte", "char", "String",
     "Servo",
-    "Adafruit_SSD1306", "Adafruit_NeoPixel", "TM1637Display", "DHT", "MPU6050", "LiquidCrystal_I2C", "LiquidCrystal",
+    "Adafruit_SSD1306", "Adafruit_NeoPixel", "TM1637Display", "LedControl", "MD_MAX72XX", "Keypad", "DHT", "MPU6050", "LiquidCrystal_I2C", "LiquidCrystal",
 }
 
-_TYPES = {"void", "int", "long", "float", "double", "bool", "boolean", "byte", "char", "String", "Servo", "Adafruit_SSD1306", "Adafruit_NeoPixel", "TM1637Display", "DHT", "MPU6050", "LiquidCrystal_I2C", "LiquidCrystal"}
+_TYPES = {"void", "int", "long", "float", "double", "bool", "boolean", "byte", "char", "String", "Servo", "Adafruit_SSD1306", "Adafruit_NeoPixel", "TM1637Display", "LedControl", "MD_MAX72XX", "Keypad", "DHT", "MPU6050", "LiquidCrystal_I2C", "LiquidCrystal"}
 
 
 def _strip_comments_and_defines(code: str) -> tuple[str, dict[str, Any]]:
@@ -198,7 +198,7 @@ class CppParser:
         self._skip_type_qualifiers()
         dtype = self.eat("KW").value
         name = self.eat("ID").value
-        if dtype in {"Adafruit_SSD1306", "Adafruit_NeoPixel", "TM1637Display", "DHT", "MPU6050", "LiquidCrystal_I2C", "LiquidCrystal"} and self.match("SYM", "("):
+        if dtype in {"Adafruit_SSD1306", "Adafruit_NeoPixel", "TM1637Display", "LedControl", "MD_MAX72XX", "Keypad", "DHT", "MPU6050", "LiquidCrystal_I2C", "LiquidCrystal"} and self.match("SYM", "("):
             ctor_args = []
             if not self.match("SYM", ")"):
                 while True:
@@ -563,6 +563,9 @@ def execute_cpp_firmware(code: str, mcu, persistent_state: dict[str, Any] | None
         "BIN": 2,
         "Wire": mcu.wire,
         "SPI": mcu.spi,
+        "FC16_HW": 3, "PAROLA_HW": 0, "GENERIC_HW": 1, "ICSTATION_HW": 2,
+        "makeKeymap": lambda m: m,
+        "shiftOut": lambda d, c, order, val: [(mcu.digital_write(d, ((int(val) >> (7 - i if order else i)) & 1)), mcu.digital_write(c, 1), mcu.digital_write(c, 0)) for i in range(8)],
         "SSD1306_SWITCHCAPVCC": 2, "WHITE": 1, "BLACK": 0,
         "DHT22": 22, "DHT11": 11, "NEO_GRB": 6, "NEO_KHZ800": 800,
         **{f"A{i}": f"A{i}" for i in range(16)},
@@ -850,7 +853,7 @@ def execute_cpp_firmware(code: str, mcu, persistent_state: dict[str, Any] | None
             _, dtype, name, ctor_nodes = node
             cargs = [eval_expr(a, env_stack) for a in ctor_nodes]
             from mgixlab.engines.embedded.runtime import (
-                OledDisplayController, NeoPixelController, Tm1637DisplayController, DhtSensorController, Mpu6050Controller, LcdController,
+                OledDisplayController, NeoPixelController, Tm1637DisplayController, Max7219Controller, KeypadController, DhtSensorController, Mpu6050Controller, LcdController,
             )
             if dtype == "Adafruit_SSD1306":
                 env_stack[-1][name] = OledDisplayController(mcu)
@@ -858,6 +861,15 @@ def execute_cpp_firmware(code: str, mcu, persistent_state: dict[str, Any] | None
                 env_stack[-1][name] = NeoPixelController(mcu, count=(cargs[0] if len(cargs) >= 1 else 12), pin=(cargs[1] if len(cargs) >= 2 else 6))
             elif dtype == "TM1637Display":
                 env_stack[-1][name] = Tm1637DisplayController(mcu, clk_pin=(cargs[0] if len(cargs) >= 1 else 2), dio_pin=(cargs[1] if len(cargs) >= 2 else 3))
+            elif dtype == "LedControl":
+                env_stack[-1][name] = Max7219Controller(mcu, din_pin=(cargs[0] if len(cargs) >= 1 else 11), clk_pin=(cargs[1] if len(cargs) >= 2 else 13), cs_pin=(cargs[2] if len(cargs) >= 3 else 10), num_devices=(cargs[3] if len(cargs) >= 4 else 1))
+            elif dtype == "MD_MAX72XX":
+                if len(cargs) >= 4:
+                    env_stack[-1][name] = Max7219Controller(mcu, din_pin=cargs[1], clk_pin=cargs[2], cs_pin=cargs[3])
+                else:
+                    env_stack[-1][name] = Max7219Controller(mcu, din_pin=11, clk_pin=13, cs_pin=(cargs[1] if len(cargs) >= 2 else 10))
+            elif dtype == "Keypad":
+                env_stack[-1][name] = KeypadController(mcu, keymap=(cargs[0] if len(cargs) >= 1 else []), row_pins=(cargs[1] if len(cargs) >= 2 else []), col_pins=(cargs[2] if len(cargs) >= 3 else []), rows=(cargs[3] if len(cargs) >= 4 else 4), cols=(cargs[4] if len(cargs) >= 5 else 4))
             elif dtype == "DHT":
                 env_stack[-1][name] = DhtSensorController(mcu, pin=(cargs[0] if len(cargs) >= 1 else 2), dtype=(cargs[1] if len(cargs) >= 2 else 22))
             elif dtype == "MPU6050":
@@ -879,9 +891,9 @@ def execute_cpp_firmware(code: str, mcu, persistent_state: dict[str, Any] | None
                 from mgixlab.engines.embedded.runtime import Mpu6050Controller
                 env_stack[-1][name] = Mpu6050Controller(mcu)
                 return
-            if dtype in {"Adafruit_SSD1306", "Adafruit_NeoPixel", "TM1637Display", "DHT", "LiquidCrystal_I2C", "LiquidCrystal"}:
+            if dtype in {"Adafruit_SSD1306", "Adafruit_NeoPixel", "TM1637Display", "LedControl", "MD_MAX72XX", "Keypad", "DHT", "LiquidCrystal_I2C", "LiquidCrystal"}:
                 from mgixlab.engines.embedded.runtime import (
-                    OledDisplayController, NeoPixelController, Tm1637DisplayController, DhtSensorController, LcdController,
+                    OledDisplayController, NeoPixelController, Tm1637DisplayController, Max7219Controller, KeypadController, DhtSensorController, LcdController,
                 )
                 if dtype == "Adafruit_SSD1306":
                     env_stack[-1][name] = OledDisplayController(mcu)
@@ -889,6 +901,10 @@ def execute_cpp_firmware(code: str, mcu, persistent_state: dict[str, Any] | None
                     env_stack[-1][name] = NeoPixelController(mcu)
                 elif dtype == "TM1637Display":
                     env_stack[-1][name] = Tm1637DisplayController(mcu)
+                elif dtype in {"LedControl", "MD_MAX72XX"}:
+                    env_stack[-1][name] = Max7219Controller(mcu)
+                elif dtype == "Keypad":
+                    env_stack[-1][name] = KeypadController(mcu, [], [], [])
                 elif dtype == "DHT":
                     env_stack[-1][name] = DhtSensorController(mcu)
                 else:
