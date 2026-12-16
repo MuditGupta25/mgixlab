@@ -39,6 +39,7 @@ class McuExecutionReport:
     virtual_displays: dict[str, dict[str, Any]] = field(default_factory=dict)
     neopixel_state: dict[str, Any] = field(default_factory=dict)
     tm1637_state: dict[str, Any] = field(default_factory=dict)
+    max7219_state: dict[str, Any] = field(default_factory=dict)
     pin_drives: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -257,6 +258,15 @@ class VirtualSpiBus:
         self.active = True
         mosi = int(val) & 0xFF
         miso = ((mosi ^ 0xA5) + 1) & 0xFF
+        self.mcu._spi_pair_reg = getattr(self.mcu, '_spi_pair_reg', {})
+        self.mcu._spi_pair_bits = getattr(self.mcu, '_spi_pair_bits', {})
+        self.mcu._spi_pair_reg[('SPI', 'SPI')] = ((self.mcu._spi_pair_reg.get(('SPI', 'SPI'), 0) << 8) | mosi) & 0xFFFF
+        self.mcu._spi_pair_bits[('SPI', 'SPI')] = self.mcu._spi_pair_bits.get(('SPI', 'SPI'), 0) + 8
+        # MAX7219_SPI_PAIR_DIRECT
+        if self.mcu._spi_pair_bits[('SPI', 'SPI')] >= 16:
+            if hasattr(self.mcu, '_record_max7219_word'):
+                self.mcu._record_max7219_word(self.mcu._spi_pair_reg[('SPI', 'SPI')])
+            self.mcu._spi_pair_bits[('SPI', 'SPI')] = 0
         if len(self.transactions) < 60:
             self.transactions.append({
                 "time_ms": round(self.mcu.time_ms, 3),
@@ -874,6 +884,190 @@ class LcdController:
 # === MGIXLAB_PROTOCOL_CONTROLLERS_END ===
 
 
+class Max7219Controller:
+    _FONT_HEX = {
+        "0": 0x7E, "1": 0x30, "2": 0x6D, "3": 0x79, "4": 0x33,
+        "5": 0x5B, "6": 0x5F, "7": 0x70, "8": 0x7F, "9": 0x7B,
+        "A": 0x77, "B": 0x1F, "C": 0x4E, "D": 0x3D, "E": 0x4F, "F": 0x47,
+        "-": 0x01, "_": 0x08, " ": 0x00,
+    }
+
+    def __init__(self, mcu: "VirtualMicrocontroller", din_pin: Any = 11, clk_pin: Any = 13, cs_pin: Any = 10, num_devices: Any = 1):
+        self.mcu = mcu
+        self.din_id = mcu.normalize_pin(din_pin) or "D11"
+        self.clk_id = mcu.normalize_pin(clk_pin) or "D13"
+        self.cs_id = mcu.normalize_pin(cs_pin) or "D10"
+        self.num_devices = max(1, int(num_devices))
+        self.rows: list[int] = [0] * 8
+        self.intensity: int = 8
+        self.scan_limit: int = 7
+        self.is_shutdown: bool = False
+        self.display_test: bool = False
+        self.mcu.pin_mode(self.din_id, "OUTPUT")
+        self.mcu.pin_mode(self.clk_id, "OUTPUT")
+        self.mcu.pin_mode(self.cs_id, "OUTPUT")
+        self._commit()
+
+    def _commit(self):
+        entry = {
+            "time_ms": round(self.mcu.time_ms, 3),
+            "din_pin": self.din_id,
+            "clk_pin": self.clk_id,
+            "cs_pin": self.cs_id,
+            "rows": [int(r) & 0xFF for r in self.rows[:8]],
+            "intensity": int(self.intensity),
+            "on": not bool(self.is_shutdown),
+            "display_test": bool(self.display_test),
+        }
+        key = f"{self.din_id}:{self.cs_id}:{self.clk_id}"
+        self.mcu.max7219_by_pins[key] = dict(entry)
+        self.mcu.max7219_frames.append(entry)
+
+    def begin(self, *args):
+        self.is_shutdown = False
+        self._commit()
+        return True
+
+    def shutdown(self, addr: Any, status: Any):
+        self.is_shutdown = bool(status)
+        self._commit()
+
+    def setIntensity(self, addr: Any, intensity: Any):
+        self.intensity = max(0, min(15, int(intensity) & 0x0F))
+        self._commit()
+
+    def setScanLimit(self, addr: Any, limit: Any):
+        self.scan_limit = max(0, min(7, int(limit) & 0x07))
+        self._commit()
+
+    def clearDisplay(self, addr: Any = 0):
+        self.rows = [0] * 8
+        self._commit()
+
+    def clear(self, *args):
+        self.clearDisplay(0)
+
+    def setLed(self, addr: Any, row: Any, col: Any, state: Any):
+        r, c = int(row), int(col)
+        if 0 <= r < 8 and 0 <= c < 8:
+            mask = 0x80 >> c
+            if bool(state):
+                self.rows[r] |= mask
+            else:
+                self.rows[r] &= ~mask
+            self._commit()
+
+    def setPoint(self, r: Any, c: Any, state: Any):
+        self.setLed(0, r, c, state)
+
+    def setRow(self, addr_or_row: Any, row_or_val: Any, value: Any = None):
+        if value is None:
+            r, val = int(addr_or_row), int(row_or_val) & 0xFF
+        else:
+            r, val = int(row_or_val), int(value) & 0xFF
+        if 0 <= r < 8:
+            self.rows[r] = val
+            self._commit()
+
+    def setColumn(self, addr_or_col: Any, col_or_val: Any, value: Any = None):
+        if value is None:
+            c, val = int(addr_or_col), int(col_or_val) & 0xFF
+        else:
+            c, val = int(col_or_val), int(value) & 0xFF
+        if 0 <= c < 8:
+            mask = 0x80 >> c
+            for r in range(8):
+                if val & (0x80 >> r):
+                    self.rows[r] |= mask
+                else:
+                    self.rows[r] &= ~mask
+            self._commit()
+
+    def setDigit(self, addr: Any, digit: Any, value: Any, dp: Any = False):
+        ch = f"{int(value) & 0x0F:X}"
+        seg = self._FONT_HEX.get(ch, 0) | (0x80 if dp else 0)
+        self.setRow(addr, digit, seg)
+
+    def setChar(self, addr: Any, digit: Any, value: Any, dp: Any = False):
+        ch = chr(value).upper() if isinstance(value, int) else str(value).upper()[:1]
+        seg = self._FONT_HEX.get(ch, 0) | (0x80 if dp else 0)
+        self.setRow(addr, digit, seg)
+
+    def control(self, *args):
+        if len(args) >= 2:
+            mode, val = int(args[-2]), int(args[-1])
+            if mode == 0:
+                self.is_shutdown = bool(val)
+            elif mode == 1:
+                self.intensity = max(0, min(15, val & 0x0F))
+            elif mode == 3:
+                self.display_test = bool(val)
+            self._commit()
+
+
+class KeypadController:
+    def __init__(self, mcu: "VirtualMicrocontroller", keymap: Any, row_pins: Any, col_pins: Any, rows: Any = 4, cols: Any = 4):
+        self.mcu = mcu
+        self.row_pins = [mcu.normalize_pin(p) for p in list(row_pins or [])]
+        self.col_pins = [mcu.normalize_pin(p) for p in list(col_pins or [])]
+        self.n_rows = min(int(rows), len(self.row_pins))
+        self.n_cols = min(int(cols), len(self.col_pins))
+        flat: list[str] = []
+        if isinstance(keymap, (list, tuple)):
+            for item in keymap:
+                if isinstance(item, (list, tuple)):
+                    flat.extend(str(x) for x in item)
+                else:
+                    flat.append(str(item))
+        self.keymap = flat
+        self._last_key: str = ""
+        for cp in self.col_pins:
+            if cp:
+                mcu.pin_mode(cp, "INPUT_PULLUP")
+
+    def _scan_pressed_char(self) -> str:
+        for p in self.mcu.peripherals:
+            if str(p.get("model_id", "")) == "switch.keypad_4x4":
+                params = p.get("parameters") or {}
+                init_st = p.get("initial_state") or {}
+                ar = int(round(float(params.get("active_row", init_st.get("active_row", 0)))))
+                ac = int(round(float(params.get("active_col", init_st.get("active_col", 0)))))
+                if 1 <= ar <= self.n_rows and 1 <= ac <= self.n_cols:
+                    idx = (ar - 1) * self.n_cols + (ac - 1)
+                    if 0 <= idx < len(self.keymap):
+                        return self.keymap[idx]
+        for r_idx in range(self.n_rows):
+            rp = self.row_pins[r_idx]
+            if not rp:
+                continue
+            self.mcu.pin_mode(rp, "OUTPUT")
+            self.mcu.digital_write(rp, 0)
+            for c_idx in range(self.n_cols):
+                cp = self.col_pins[c_idx]
+                if cp and self.mcu.digital_read(cp) == 0:
+                    self.mcu.digital_write(rp, 1)
+                    idx = r_idx * self.n_cols + c_idx
+                    if 0 <= idx < len(self.keymap):
+                        return self.keymap[idx]
+            self.mcu.digital_write(rp, 1)
+        return ""
+
+    def getKey(self) -> Any:
+        cur = self._scan_pressed_char()
+        if cur and cur != self._last_key:
+            self._last_key = cur
+            return cur
+        if not cur:
+            self._last_key = ""
+        return 0
+
+    def waitForKey(self) -> Any:
+        return self.getKey()
+
+    def getState(self) -> int:
+        return 1 if self._scan_pressed_char() else 0
+
+
 class VirtualMicrocontroller:
     def __init__(
         self,
@@ -918,6 +1112,11 @@ class VirtualMicrocontroller:
         self.neopixel_frames: list[dict[str, Any]] = []
         self.tm1637_frames: list[dict[str, Any]] = []
         self.tm1637_by_pins: dict[str, dict[str, Any]] = {}
+        self.max7219_frames: list[dict[str, Any]] = []
+        self.max7219_by_pins: dict[str, dict[str, Any]] = {}
+        self._bb_shift16: int = 0
+        self._bb_bit_count: int = 0
+        self._bb_last_din: str = ""
         self.interrupts: dict[str, dict[str, Any]] = {}
 
     def clone(self) -> "VirtualMicrocontroller":
@@ -936,6 +1135,11 @@ class VirtualMicrocontroller:
         dst.neopixel_frames = list(self.neopixel_frames)
         dst.tm1637_frames = list(self.tm1637_frames)
         dst.tm1637_by_pins = {k: dict(v) for k, v in self.tm1637_by_pins.items()}
+        dst.max7219_frames = list(self.max7219_frames)
+        dst.max7219_by_pins = {k: dict(v) for k, v in self.max7219_by_pins.items()}
+        dst._bb_shift16 = int(getattr(self, '_bb_shift16', 0))
+        dst._bb_bit_count = int(getattr(self, '_bb_bit_count', 0))
+        dst._bb_last_din = str(getattr(self, '_bb_last_din', ''))
         dst.interrupts = {k: dict(v) for k, v in self.interrupts.items()}
         servos_copy: dict[str, ServoController] = {}
         for s_name, s_obj in self.servos.items():
@@ -1113,6 +1317,33 @@ class VirtualMicrocontroller:
         else:
             events.append((self.time_ms, kind, a, b))
 
+    def _record_max7219_word(self, word: int) -> None:
+        word &= 0xFFFF
+        reg = (word >> 8) & 0x0F
+        val = word & 0xFF
+        if reg not in (0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0A, 0x0C, 0x0F):
+            return
+        slot = self.max7219_by_pins.setdefault("RAW:RAW:RAW", {
+            "time_ms": round(self.time_ms, 3),
+            "din_pin": "RAW",
+            "clk_pin": "RAW",
+            "cs_pin": "RAW",
+            "rows": [0] * 8,
+            "intensity": 8,
+            "on": True,
+            "display_test": False,
+        })
+        if 1 <= reg <= 8:
+            slot["rows"][reg - 1] = val
+        elif reg == 0x0A:
+            slot["intensity"] = val & 0x0F
+        elif reg == 0x0C:
+            slot["on"] = (val & 0x01) != 0
+        elif reg == 0x0F:
+            slot["display_test"] = (val & 0x01) != 0
+        slot["time_ms"] = round(self.time_ms, 3)
+        self.max7219_frames.append({**slot, "rows": list(slot["rows"])})
+
     def digital_write(self, raw_pin: Any, raw_val: Any):
         pin = self.normalize_pin(raw_pin)
         if not pin:
@@ -1120,8 +1351,59 @@ class VirtualMicrocontroller:
             if _diag_msg not in self.diagnostics:
                 self.diagnostics.append(_diag_msg)
             return
+        prev_lvl = self.get_output_level(pin)
         high = bool(raw_val) if isinstance(raw_val, (int, float, bool)) else str(raw_val).upper() in {"HIGH", "1", "TRUE"}
         self._record_output(pin, "dc", self.vcc if high else 0.0, 0.0)
+
+        # Per-pair (DIN, CLK) rising-edge shift register + CS rising-edge latch
+        pair_reg = getattr(self, "_spi_pair_reg", None)
+        if pair_reg is None:
+            pair_reg = {}
+            self._spi_pair_reg = pair_reg
+        pair_bits = getattr(self, "_spi_pair_bits", None)
+        if pair_bits is None:
+            pair_bits = {}
+            self._spi_pair_bits = pair_bits
+
+        if prev_lvl and not high:
+            # Falling edge (CS going LOW): reset bit counts for transfers not involving this pin
+            for k_pair in list(pair_bits.keys()):
+                if pin not in k_pair and k_pair != ("SPI", "SPI"):
+                    pair_bits[k_pair] = 0
+                    pair_reg[k_pair] = 0
+        elif not prev_lvl and high:
+            # Rising edge: check if this pin is CS latching a completed 16-bit (DIN, CLK) word
+            latched = False
+            for (d_p, c_p), b_cnt in list(pair_bits.items()):
+                if b_cnt >= 16 and pin != d_p and pin != c_p:
+                    word = pair_reg.get((d_p, c_p), 0) & 0xFFFF
+                    reg = (word >> 8) & 0x0F
+                    val = word & 0xFF
+                    if reg in (0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0A, 0x0C, 0x0F):
+                        slot = self.max7219_by_pins.setdefault("RAW:RAW:RAW", {
+                            "time_ms": round(self.time_ms, 3),
+                            "din_pin": "RAW", "clk_pin": "RAW", "cs_pin": "RAW",
+                            "rows": [0] * 8, "intensity": 8, "on": True, "display_test": False,
+                        })
+                        if 1 <= reg <= 8:
+                            slot["rows"][reg - 1] = val
+                        elif reg == 0x0A:
+                            slot["intensity"] = val & 0x0F
+                        elif reg == 0x0C:
+                            slot["on"] = (val & 0x01) != 0
+                        elif reg == 0x0F:
+                            slot["display_test"] = (val & 0x01) != 0
+                        slot["time_ms"] = round(self.time_ms, 3)
+                        self.max7219_frames.append({**slot, "rows": list(slot["rows"])})
+                        pair_bits[(d_p, c_p)] = 0
+                        pair_reg[(d_p, c_p)] = 0
+                        latched = True
+                        break
+            if not latched:
+                for d_p in list(self.current_output.keys()):
+                    if d_p != pin:
+                        pair_reg[(d_p, pin)] = ((pair_reg.get((d_p, pin), 0) << 1) | self.get_output_level(d_p)) & 0xFFFF
+                        pair_bits[(d_p, pin)] = pair_bits.get((d_p, pin), 0) + 1
 
     def get_output_level(self, raw_pin: Any) -> int:
         pin = self.normalize_pin(raw_pin)
@@ -1441,6 +1723,12 @@ class VirtualMicrocontroller:
                 "by_pins": {k: dict(v) for k, v in self.tm1637_by_pins.items()},
                 "frames": list(self.tm1637_frames),
             }
+        max7219_state = {}
+        if self.max7219_by_pins or self.max7219_frames:
+            max7219_state = {
+                "by_pins": {k: dict(v) for k, v in self.max7219_by_pins.items()},
+                "frames": list(self.max7219_frames),
+            }
 
         serialized_drives = [
             {
@@ -1468,6 +1756,7 @@ class VirtualMicrocontroller:
             virtual_displays=virtual_displays,
             neopixel_state=neopixel_state,
             tm1637_state=tm1637_state,
+            max7219_state=max7219_state,
             pin_drives=serialized_drives,
         )
 
