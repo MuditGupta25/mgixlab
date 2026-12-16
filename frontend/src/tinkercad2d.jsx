@@ -1034,6 +1034,47 @@ function SevenSegmentOverlay({ state, w, h }) {
   );
 }
 
+function Max7219MatrixOverlay({ state, w, h }) {
+  const powered = Boolean(state?.powered);
+  const on = powered && state?.on !== false;
+  const rows = Array.isArray(state?.rows) ? state.rows : [0, 0, 0, 0, 0, 0, 0, 0];
+  const intensity = Math.max(0, Math.min(15, Number(state?.intensity ?? 8)));
+  const displayTest = Boolean(state?.display_test);
+  const bright = 0.55 + (intensity / 15) * 0.45;
+  const lensPts = [
+    [[0.06189, 0.05655], [0.18691, 0.0566], [0.31202, 0.05655], [0.43706, 0.05658], [0.56208, 0.05652], [0.6871, 0.05658], [0.81214, 0.05655], [0.93731, 0.0566]],
+    [[0.06184, 0.14755], [0.18682, 0.14756], [0.31194, 0.14752], [0.43698, 0.14754], [0.56208, 0.14756], [0.68718, 0.14754], [0.81222, 0.14752], [0.93739, 0.14756]],
+    [[0.06187, 0.23845], [0.1869, 0.23841], [0.31202, 0.23844], [0.43703, 0.23841], [0.56208, 0.23844], [0.68713, 0.23841], [0.81215, 0.23846], [0.9373, 0.23841]],
+    [[0.06178, 0.32935], [0.1868, 0.32932], [0.31198, 0.32932], [0.43699, 0.32931], [0.56208, 0.32932], [0.68717, 0.32931], [0.81218, 0.32932], [0.93741, 0.3293]],
+    [[0.06191, 0.4203], [0.18685, 0.42027], [0.31201, 0.42033], [0.43708, 0.42025], [0.56208, 0.42031], [0.68708, 0.42025], [0.81215, 0.42033], [0.93735, 0.42027]],
+    [[0.06181, 0.51116], [0.18681, 0.51106], [0.31195, 0.51119], [0.43699, 0.51109], [0.56208, 0.51116], [0.68717, 0.51109], [0.81221, 0.51119], [0.93739, 0.51106]],
+    [[0.0619, 0.60208], [0.18681, 0.60208], [0.31201, 0.60207], [0.43702, 0.60203], [0.56208, 0.60209], [0.68714, 0.60203], [0.81215, 0.60207], [0.93737, 0.60208]],
+    [[0.06184, 0.69292], [0.18678, 0.69285], [0.31196, 0.69293], [0.43705, 0.69287], [0.56208, 0.69297], [0.68712, 0.69288], [0.8122, 0.69293], [0.9374, 0.69284]]
+  ];
+  const lensR = w * 0.04282;
+
+  return (
+    <g pointerEvents="none">
+      {lensPts.map((rowPts, r) => {
+        const rowByte = Number(rows[r] ?? 0) & 0xff;
+        return rowPts.map(([nx, ny], c) => {
+          const bitOn = displayTest || Boolean((rowByte >> (7 - c)) & 1);
+          if (!on || !bitOn) return null;
+          const cx = w * nx;
+          const cy = h * ny;
+          return (
+            <g key={`${r}-${c}`}>
+              <circle cx={cx} cy={cy} r={lensR * 1.38} fill={`rgba(239, 68, 68, ${(0.30 * bright).toFixed(3)})`} />
+              <circle cx={cx} cy={cy} r={lensR * 0.94} fill={`rgba(255, 42, 42, ${(0.95 * bright).toFixed(3)})`} />
+              <circle cx={cx} cy={cy} r={lensR * 0.44} fill={`rgba(255, 224, 224, ${(0.92 * bright).toFixed(3)})`} />
+            </g>
+          );
+        });
+      })}
+    </g>
+  );
+}
+
 const OledDisplayOverlay = React.memo(function OledDisplayOverlay({ state, w, h }) {
   const tl = Array.isArray(state.timeline) ? state.timeline : [];
   const [frameIdx, setFrameIdx] = useState(0);
@@ -1345,7 +1386,7 @@ const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, mo
     );
   }
 
-  // 3b. Interactive 4x4 Matrix Keypad
+  // 3b. Interactive 4x4 Matrix Keypad (white-glyph-centered 1:1 hitboxes)
   if (modelId === "switch.keypad_4x4") {
     const keys = [
       ["1", "2", "3", "A"],
@@ -1353,66 +1394,76 @@ const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, mo
       ["7", "8", "9", "C"],
       ["*", "0", "#", "D"],
     ];
-    const ar = Number(comp.parameters?.active_row || 0);
-    const ac = Number(comp.parameters?.active_col || 0);
-    const padW = Math.min(w * 0.72, 68);
-    const padH = Math.min(h * 0.68, 68);
-    const sx = cx - padW / 2;
-    const sy = cy - padH / 2 - 4;
-    const cw = padW / 4;
-    const ch = padH / 4;
+    const cells = [
+      { r: 0, c: 0, nx: 0.0637, ny: 0.0443, nw: 0.1903, nh: 0.1416 },
+      { r: 0, c: 1, nx: 0.2903, ny: 0.0443, nw: 0.1903, nh: 0.1416 },
+      { r: 0, c: 2, nx: 0.5182, ny: 0.0443, nw: 0.1903, nh: 0.1416 },
+      { r: 0, c: 3, nx: 0.7436, ny: 0.0443, nw: 0.1903, nh: 0.1416 },
+      { r: 1, c: 0, nx: 0.0637, ny: 0.2125, nw: 0.1903, nh: 0.1416 },
+      { r: 1, c: 1, nx: 0.2903, ny: 0.2125, nw: 0.1903, nh: 0.1416 },
+      { r: 1, c: 2, nx: 0.5182, ny: 0.2125, nw: 0.1903, nh: 0.1416 },
+      { r: 1, c: 3, nx: 0.7436, ny: 0.2125, nw: 0.1903, nh: 0.1416 },
+      { r: 2, c: 0, nx: 0.0637, ny: 0.3806, nw: 0.1903, nh: 0.1416 },
+      { r: 2, c: 1, nx: 0.2903, ny: 0.3806, nw: 0.1903, nh: 0.1416 },
+      { r: 2, c: 2, nx: 0.5182, ny: 0.3806, nw: 0.1903, nh: 0.1416 },
+      { r: 2, c: 3, nx: 0.7436, ny: 0.3806, nw: 0.1903, nh: 0.1416 },
+      { r: 3, c: 0, nx: 0.0637, ny: 0.55, nw: 0.1903, nh: 0.1416 },
+      { r: 3, c: 1, nx: 0.2903, ny: 0.55, nw: 0.1903, nh: 0.1416 },
+      { r: 3, c: 2, nx: 0.5182, ny: 0.55, nw: 0.1903, nh: 0.1416 },
+      { r: 3, c: 3, nx: 0.7436, ny: 0.55, nw: 0.1903, nh: 0.1416 }
+    ];
+    const ar = Number(comp.parameters?.active_row ?? comp.initialState?.active_row ?? 0);
+    const ac = Number(comp.parameters?.active_col ?? comp.initialState?.active_col ?? 0);
+
+    const setKeyState = (rowNum, colNum) => {
+      onUpdateComponent?.(comp.id, {
+        parameters: { ...(comp.parameters || {}), active_row: rowNum, active_col: colNum },
+        initialState: { ...(comp.initialState || {}), active_row: rowNum, active_col: colNum },
+      });
+    };
+
     return (
       <g>
-        {keys.map((row, rIdx) =>
-          row.map((label, cIdx) => {
-            const active = ar === rIdx + 1 && ac === cIdx + 1;
-            return (
-              <g
-                key={label}
-                style={{ cursor: "pointer" }}
-                onMouseDown={(e) => {
-                  e.stopPropagation();
-                  onUpdateComponent?.(comp.id, {
-                    parameters: { ...(comp.parameters || {}), active_row: rIdx + 1, active_col: cIdx + 1 },
-                  });
-                }}
-                onMouseUp={(e) => {
-                  e.stopPropagation();
-                  onUpdateComponent?.(comp.id, {
-                    parameters: { ...(comp.parameters || {}), active_row: 0, active_col: 0 },
-                  });
-                }}
-              >
-                <rect
-                  x={sx + cIdx * cw + 1}
-                  y={sy + rIdx * ch + 1}
-                  width={cw - 2}
-                  height={ch - 2}
-                  rx={2}
-                  fill={active ? "#22c55e" : "rgba(15,23,42,0.78)"}
-                  stroke={active ? "#86efac" : "#475569"}
-                  strokeWidth={0.8}
-                />
-                <text
-                  x={sx + (cIdx + 0.5) * cw}
-                  y={sy + (rIdx + 0.68) * ch}
-                  textAnchor="middle"
-                  fill="#f8fafc"
-                  fontSize={7.5}
-                  fontFamily="monospace"
-                  fontWeight="700"
-                  pointerEvents="none"
-                >
-                  {label}
-                </text>
-              </g>
-            );
-          })
-        )}
+        {cells.map(({ r: rIdx, c: cIdx, nx, ny, nw, nh }) => {
+          const label = keys[rIdx][cIdx];
+          const active = ar === rIdx + 1 && ac === cIdx + 1;
+          return (
+            <rect
+              key={label}
+              x={w * nx}
+              y={h * ny}
+              width={w * nw}
+              height={h * nh}
+              rx={2.5}
+              style={{ cursor: "pointer" }}
+              fill={active ? "rgba(34, 197, 94, 0.42)" : "rgba(255, 255, 255, 0.001)"}
+              stroke={active ? "#4ade80" : "transparent"}
+              strokeWidth={1.3}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                setKeyState(rIdx + 1, cIdx + 1);
+              }}
+              onMouseUp={(e) => {
+                e.stopPropagation();
+                if (active) setKeyState(0, 0);
+              }}
+              onMouseLeave={() => {
+                if (active) setKeyState(0, 0);
+              }}
+              onTouchStart={(e) => {
+                e.stopPropagation();
+                setKeyState(rIdx + 1, cIdx + 1);
+              }}
+              onTouchEnd={(e) => {
+                e.stopPropagation();
+                setKeyState(0, 0);
+              }}
+            />
+          );
+        })}
       </g>
     );
   }
-
   // 3c. Interactive Rotary Encoder (- / step+push / +)
   if (modelId === "switch.rotary_encoder") {
     const step = Number(comp.parameters?.step_position || 0);
@@ -1599,6 +1650,9 @@ const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, mo
   // 9. TM1637 4-Digit Display & Single 7-Segment Display
   if (kind === "tm1637" || modelId === "display.tm1637") {
     return <Tm1637Overlay state={state} w={w} h={h} />;
+  }
+  if (kind === "max7219_matrix" || modelId === "display.max7219_matrix") {
+    return <Max7219MatrixOverlay state={state} w={w} h={h} />;
   }
   if (kind === "seven_segment" || modelId === "display.seven_segment") {
     return <SevenSegmentOverlay state={state} w={w} h={h} />;
