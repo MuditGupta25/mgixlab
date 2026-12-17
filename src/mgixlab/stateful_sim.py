@@ -589,7 +589,7 @@ def step_simulation(body: SimStepRequest) -> Response:
                 _bump_session_epoch(sess, req_epoch)
 
         if req_seq is not None:
-            deadline = time.monotonic() + 3.5
+            deadline = time.monotonic() + 12.0
             while True:
                 if req_epoch is not None and req_epoch < int(getattr(sess, "epoch", 0)):
                     return Response(

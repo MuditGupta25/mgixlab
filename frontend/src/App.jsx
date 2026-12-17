@@ -696,16 +696,17 @@ export default function App() {
     let totalRenderedInRun = 0;
     let prerollReleased = false;
     let requiredPrerollFrames = Math.min(totalRunFrames, 5);
-    const TARGET_BUFFER_FRAMES = totalRunFrames;
-    const MAX_WINDOW = 3;
-    const HARD_MAX_TOTAL_FLIGHT = 6;
+    const TARGET_BUFFER_FRAMES = Math.min(totalRunFrames, 15);
+    const MAX_WINDOW = 8;
+    const HARD_MAX_TOTAL_FLIGHT = 14;
 
     const updatePrerollBudget = (readyCount) => {
       const frameBudgetMs = STEP_DT * 1000;
       const effectiveStepMs = sustainedStepMs * 1.03;
       const computableDuringPlay = Math.floor((totalRunFrames * frameBudgetMs) / Math.max(1, effectiveStepMs));
       const minNeeded = Math.max(5, totalRunFrames - computableDuringPlay + 2);
-      requiredPrerollFrames = Math.min(totalRunFrames, minNeeded);
+      const maxPrerollForWait = Math.max(5, Math.min(15, Math.floor(2000 / Math.max(1, sustainedStepMs))));
+      requiredPrerollFrames = Math.min(totalRunFrames, minNeeded, maxPrerollForWait);
 
       if (!prerollReleased) {
         const remFrames = Math.max(0, requiredPrerollFrames - readyCount);

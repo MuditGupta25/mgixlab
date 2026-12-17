@@ -1498,6 +1498,7 @@ class VirtualMicrocontroller:
         pin = self.normalize_pin(raw_pin)
         if not pin:
             return
+        self.pin_modes[pin] = "OUTPUT"
         duty = max(0.0, min(1.0, float(duty)))
         freq_hz = max(1.0, float(freq_hz))
         if duty <= 0.0:
@@ -1953,6 +1954,8 @@ def run_mcu_firmware(
                     mcu.pin_events[pin] = [(slice_start, last_ev[1], last_ev[2], last_ev[3])]
             mcu.neopixel_frames.clear()
             mcu.servo_events.clear()
+            mcu.tm1637_frames.clear()
+            mcu.max7219_frames.clear()
             mcu.wire.oled_frames.clear()
             mcu.wire.lcd_frames.clear()
             for _addr_slot in mcu.wire.oled_by_addr.values():

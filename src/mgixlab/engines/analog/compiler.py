@@ -174,7 +174,7 @@ def compile_analog_ir(
                 firmware=firmware,
                 vcc=vcc,
                 port_ids=port_ids,
-                stop_time_ms=max(float(max(float(stop_time_ms), 250.0)), 80.0),
+                stop_time_ms=float(stop_time_ms) if float(stop_time_ms) >= 50.0 else max(float(stop_time_ms), 250.0),
                 adc_bits=adc_bits,
                 sense_voltages=sense_voltages.get(component.id, {}),
                 sense_waveforms=sense_waveforms.get(component.id, {}),
