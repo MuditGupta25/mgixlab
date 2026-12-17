@@ -242,22 +242,491 @@ function TinkercadServoOverlay({ comp, spec, state, isSimRunning, w, h, cx }) {
   const angle = useAnimatedServoAngle(comp, state, isSimRunning);
   return (
     <g pointerEvents="none">
-      {!spec?.imageUrl?.includes("micro-servo-sg90") && (
+      {(!spec?.imageUrl?.includes("micro-servo-sg90") && !spec?.imageUrl?.includes("servo-motor")) && (
         <g transform={`translate(${w * 0.73}, ${h * 0.50}) rotate(${angle - 90})`}>
           <rect x={-4} y={-22} width={8} height={26} rx={4} fill="#f1f5f9" stroke="#64748b" strokeWidth={1} />
           <circle r={4.5} fill="#cbd5e1" stroke="#475569" strokeWidth={0.9} />
         </g>
       )}
-      <rect x={cx - 22} y={-15} width={44} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke="#38bdf8" strokeWidth={0.8} />
-      <text x={cx} y={-6} textAnchor="middle" fill="#e2e8f0" fontSize={8.5} fontFamily="monospace" fontWeight="700">
+      <rect x={cx - 22} y={spec?.imageUrl === "/components/servo-motor.png" ? -25 : -15} width={44} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke="#38bdf8" strokeWidth={0.8} />
+      <text x={cx} y={spec?.imageUrl === "/components/servo-motor.png" ? -16 : -6} textAnchor="middle" fill="#e2e8f0" fontSize={8.5} fontFamily="monospace" fontWeight="700">
         {Math.round(angle)}°
       </text>
     </g>
   );
 }
 
+const STD_SERVO_ARM_D =
+  "M 6.2 -6.8 Q 9.0 -5.9 11.4 -5.45 L 33.29 -3.79 A 3.8 3.8 0 0 1 33.29 3.79 L 11.4 5.45 Q 9.0 5.9 6.2 6.8 Z";
+const STD_SERVO_ARM_CROWN_D =
+  "M 9.2 -4.0 L 32.0 -2.55 A 1.45 1.45 0 0 1 32.0 0.35 L 9.2 -0.35 Z";
+const STD_SERVO_ARM_SHADE_D =
+  "M 9.5 2.0 L 32.0 1.45 L 32.0 2.95 L 9.5 4.4 Z";
+const STD_SERVO_ANGLES = [0, 90, 180, 270];
+const STD_SERVO_HOLES = [
+  { r: 13.2, hr: 1.24 },
+  { r: 18.2, hr: 1.24 },
+  { r: 23.2, hr: 1.20 },
+  { r: 28.2, hr: 1.15 },
+  { r: 33.0, hr: 1.08 },
+];
+
+const StdServoBodyStatic = React.memo(function StdServoBodyStatic({ uid }) {
+  return (
+    <g>
+      <defs>
+        {/* Soft cast shadow under the entire servo */}
+        <filter id={`${uid}_bsh`} filterUnits="userSpaceOnUse" x="-6" y="4" width="180" height="62">
+          <feGaussianBlur in="SourceAlpha" stdDeviation="1.65" />
+          <feOffset dx="0.8" dy="1.7" />
+          <feComponentTransfer>
+            <feFuncA type="linear" slope="0.58" />
+          </feComponentTransfer>
+        </filter>
+
+        {/* Fine matte glass-filled ABS micro-grain */}
+        <filter id={`${uid}_grain`} filterUnits="userSpaceOnUse" x="48" y="9" width="115" height="43">
+          <feTurbulence type="fractalNoise" baseFrequency="1.45" numOctaves="3" seed="11" stitchTiles="stitch" result="n" />
+          <feColorMatrix
+            in="n"
+            type="matrix"
+            values="0.48 0 0 0 0.14  0.48 0 0 0 0.14  0.48 0 0 0 0.14  0 0 0 0.095 0"
+          />
+        </filter>
+
+        {/* Main matte black chassis chamfer + top face gradients */}
+        <linearGradient id={`${uid}_shell`} x1="0" y1="9" x2="0" y2="51.8" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#4c535e" />
+          <stop offset="6%" stopColor="#262a31" />
+          <stop offset="16%" stopColor="#1b1e24" />
+          <stop offset="78%" stopColor="#14171c" />
+          <stop offset="94%" stopColor="#0f1115" />
+          <stop offset="100%" stopColor="#080a0d" />
+        </linearGradient>
+
+        <linearGradient id={`${uid}_topface`} x1="48" y1="10" x2="162" y2="51" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#262b32" />
+          <stop offset="38%" stopColor="#1b1f25" />
+          <stop offset="75%" stopColor="#15181d" />
+          <stop offset="100%" stopColor="#101216" />
+        </linearGradient>
+
+        <linearGradient id={`${uid}_topspec`} x1="48" y1="0" x2="163" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.16" />
+          <stop offset="12%" stopColor="#cfd6e0" stopOpacity="0.42" />
+          <stop offset="55%" stopColor="#9aa3b2" stopOpacity="0.28" />
+          <stop offset="88%" stopColor="#828c9c" stopOpacity="0.18" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0.06" />
+        </linearGradient>
+
+        {/* Cylindrical Dupont connector shading */}
+        <linearGradient id={`${uid}_plug`} x1="0" y1="20.2" x2="0" y2="40.6" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#454c57" />
+          <stop offset="12%" stopColor="#262b33" />
+          <stop offset="50%" stopColor="#1c2026" />
+          <stop offset="88%" stopColor="#121519" />
+          <stop offset="100%" stopColor="#090b0e" />
+        </linearGradient>
+
+        {/* Cylindrical ribbon cables */}
+        <linearGradient id={`${uid}_w_brn`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#241309" />
+          <stop offset="22%" stopColor="#724326" />
+          <stop offset="36%" stopColor="#a9724e" />
+          <stop offset="58%" stopColor="#5d351d" />
+          <stop offset="100%" stopColor="#1f1007" />
+        </linearGradient>
+        <linearGradient id={`${uid}_w_red`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#470c0c" />
+          <stop offset="22%" stopColor="#c72828" />
+          <stop offset="36%" stopColor="#f26b62" />
+          <stop offset="58%" stopColor="#a31c1c" />
+          <stop offset="100%" stopColor="#3b0808" />
+        </linearGradient>
+        <linearGradient id={`${uid}_w_org`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#4f2604" />
+          <stop offset="22%" stopColor="#db7612" />
+          <stop offset="36%" stopColor="#faba69" />
+          <stop offset="58%" stopColor="#b95d0a" />
+          <stop offset="100%" stopColor="#401d03" />
+        </linearGradient>
+
+        {/* Cable end AO */}
+        <linearGradient id={`${uid}_w_ao`} x1="23.5" y1="0" x2="46.2" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#000000" stopOpacity="0.58" />
+          <stop offset="18%" stopColor="#000000" stopOpacity="0" />
+          <stop offset="82%" stopColor="#000000" stopOpacity="0" />
+          <stop offset="100%" stopColor="#000000" stopOpacity="0.62" />
+        </linearGradient>
+
+        {/* Output gear turret & dark cavity */}
+        <radialGradient id={`${uid}_turret`} cx="40%" cy="35%" r="65%">
+          <stop offset="0%" stopColor="#49505c" />
+          <stop offset="38%" stopColor="#262b33" />
+          <stop offset="72%" stopColor="#16191e" />
+          <stop offset="100%" stopColor="#0b0d10" />
+        </radialGradient>
+        <linearGradient id={`${uid}_turret_rim`} x1="108" y1="13" x2="142" y2="48" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#656e7d" stopOpacity="0.55" />
+          <stop offset="45%" stopColor="#262b33" stopOpacity="0.2" />
+          <stop offset="100%" stopColor="#07080b" stopOpacity="0.85" />
+        </linearGradient>
+        <radialGradient id={`${uid}_cavity`} cx="55%" cy="58%" r="55%">
+          <stop offset="0%" stopColor="#181b21" />
+          <stop offset="65%" stopColor="#090b0e" />
+          <stop offset="100%" stopColor="#040506" />
+        </radialGradient>
+        <linearGradient id={`${uid}_flute`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor="#0a0c10" />
+          <stop offset="55%" stopColor="#111419" />
+          <stop offset="82%" stopColor="#20242c" />
+          <stop offset="100%" stopColor="#3c434f" stopOpacity="0.65" />
+        </linearGradient>
+        <linearGradient id={`${uid}_plate`} x1="77" y1="15" x2="103" y2="46" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1c2026" />
+          <stop offset="50%" stopColor="#15181d" />
+          <stop offset="100%" stopColor="#111317" />
+        </linearGradient>
+
+        {/* Recessed black-oxide corner screw shading */}
+        <radialGradient id={`${uid}_screw_well`} cx="50%" cy="50%" r="50%">
+          <stop offset="58%" stopColor="#050608" />
+          <stop offset="85%" stopColor="#0f1216" />
+          <stop offset="100%" stopColor="#1b1f25" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={`${uid}_screw_rim`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#07090b" />
+          <stop offset="55%" stopColor="#242931" />
+          <stop offset="100%" stopColor="#586170" />
+        </linearGradient>
+        <linearGradient id={`${uid}_screw_hd`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#77808f" />
+          <stop offset="30%" stopColor="#343a44" />
+          <stop offset="68%" stopColor="#181b21" />
+          <stop offset="100%" stopColor="#464d59" />
+        </linearGradient>
+        <filter id={`${uid}_tsh`} filterUnits="userSpaceOnUse" x="103" y="8" width="46" height="46">
+          <feGaussianBlur in="SourceAlpha" stdDeviation="1.3" />
+          <feOffset dx="0.8" dy="1.3" />
+          <feComponentTransfer>
+            <feFuncA type="linear" slope="0.62" />
+          </feComponentTransfer>
+        </filter>
+      </defs>
+
+      {/* Subtle ambient drop shadow under full servo */}
+      <g filter={`url(#${uid}_bsh)`}>
+        <rect x={1.2} y={20.2} width={22.8} height={20.4} rx={1.6} fill="#000" />
+        <rect x={23.5} y={22.8} width={24.5} height={15.2} fill="#000" />
+        <rect x={48.2} y={9.0} width={114.8} height={42.8} rx={3.0} fill="#000" />
+      </g>
+
+      {/* 3-conductor molded ribbon cable */}
+      {[
+        { y: 25.0, g: `${uid}_w_brn` },
+        { y: 30.4, g: `${uid}_w_red` },
+        { y: 35.8, g: `${uid}_w_org` },
+      ].map((w) => (
+        <rect key={w.y} x={23.4} y={w.y - 2.1} width={23.4} height={4.2} fill={`url(#${w.g})`} />
+      ))}
+      <rect x={23.4} y={22.9} width={23.4} height={15.0} fill={`url(#${uid}_w_ao)`} />
+      {/* Dark bonded seam grooves between cables */}
+      <line x1={23.4} y1={27.7} x2={46.4} y2={27.7} stroke="#0a0c0e" strokeWidth={0.55} opacity="0.72" />
+      <line x1={23.4} y1={33.1} x2={46.4} y2={33.1} stroke="#0a0c0e" strokeWidth={0.55} opacity="0.72" />
+
+      {/* Dupont 3-pin matte black female connector */}
+      <rect x={1.1} y={20.2} width={22.9} height={20.4} rx={1.5} fill={`url(#${uid}_plug)`} />
+      <line x1={2.6} y1={20.55} x2={22.4} y2={20.55} stroke="#7d8696" strokeWidth={0.45} opacity="0.4" />
+      <line x1={2.6} y1={40.25} x2={22.4} y2={40.25} stroke="#040506" strokeWidth={0.6} opacity="0.85" />
+      {[16.4, 19.0, 21.6].map((rx) => (
+        <g key={rx}>
+          <rect x={rx} y={21.9} width={0.85} height={17.0} rx={0.25} fill="#0e1014" />
+          <line x1={rx + 1.05} y1={22.1} x2={rx + 1.05} y2={38.7} stroke="#525a68" strokeWidth={0.35} opacity="0.45" />
+        </g>
+      ))}
+      {[25.0, 30.4, 35.8].map((py) => (
+        <g key={py}>
+          <rect x={1.7} y={py - 1.65} width={9.6} height={3.3} rx={0.45} fill="#090b0f" />
+          <line x1={2.1} y1={py + 1.5} x2={10.9} y2={py + 1.5} stroke="#4b5362" strokeWidth={0.3} opacity="0.55" />
+          <rect x={2.1} y={py - 0.85} width={3.4} height={1.7} rx={0.25} fill="#8d96a6" opacity="0.72" />
+          <rect x={2.3} y={py - 0.55} width={2.8} height={0.5} fill="#dce3ed" opacity="0.65" />
+        </g>
+      ))}
+
+      {/* Elastomer strain-relief boot entering chassis */}
+      <rect x={45.4} y={20.5} width={4.6} height={19.8} rx={1.3} fill="#14171c" />
+      <line x1={46.3} y1={20.85} x2={49.0} y2={20.85} stroke="#5c6573" strokeWidth={0.4} opacity="0.45" />
+      {[25.0, 30.4, 35.8].map((py) => (
+        <rect key={py} x={45.8} y={py - 1.75} width={2.9} height={3.5} rx={0.7} fill="#1c2027" />
+      ))}
+
+      {/* Main matte black ABS servo housing */}
+      <rect x={48.2} y={9.0} width={114.8} height={42.8} rx={3.0} fill={`url(#${uid}_shell)`} />
+      <rect x={49.7} y={10.5} width={111.8} height={39.8} rx={2.0} fill={`url(#${uid}_topface)`} />
+      {/* Subtle parting seam recessed inside bevel */}
+      <rect x={49.85} y={10.65} width={111.5} height={39.5} rx={1.95} fill="none" stroke="#080a0d" strokeWidth={0.65} opacity="0.82" />
+      {/* Matte pebble micro-texture overlay */}
+      <rect x={49.8} y={10.6} width={111.6} height={39.6} rx={1.9} filter={`url(#${uid}_grain)`} opacity="0.95" />
+      {/* Directional top/left chamfer specular catchlight (no cartoon box stroke) */}
+      <line x1={51.2} y1={9.3} x2={160.0} y2={9.3} stroke={`url(#${uid}_topspec)`} strokeWidth={0.55} />
+      <line x1={48.5} y1={12.0} x2={48.5} y2={48.8} stroke="#697280" strokeWidth={0.35} opacity="0.22" />
+      <line x1={51.2} y1={51.5} x2={160.0} y2={51.5} stroke="#040507" strokeWidth={0.65} opacity="0.72" />
+
+      {/* Left molded grip / stiffening flutes */}
+      {[58.2, 61.6, 65.0, 68.4, 71.8].map((rx) => (
+        <rect key={rx} x={rx} y={14.6} width={1.9} height={31.6} rx={0.65} fill={`url(#${uid}_flute)`} />
+      ))}
+
+      {/* Subtle recessed matte top nameplate panel */}
+      <rect x={76.8} y={15.0} width={26.4} height={30.8} rx={1.3} fill={`url(#${uid}_plate)`} />
+      <line x1={77.8} y1={15.1} x2={102.2} y2={15.1} stroke="#08090c" strokeWidth={0.55} opacity="0.8" />
+      <line x1={77.8} y1={45.75} x2={102.2} y2={45.75} stroke="#444c59" strokeWidth={0.4} opacity="0.4" />
+
+      {/* 4 recessed countersunk black-oxide corner Phillips screws */}
+      {[
+        [53.6, 14.2],
+        [53.6, 46.6],
+        [157.6, 14.2],
+        [157.6, 46.6],
+      ].map(([sx, sy]) => (
+        <g key={`${sx}_${sy}`}>
+          <circle cx={sx} cy={sy} r={2.65} fill={`url(#${uid}_screw_well)`} />
+          <circle cx={sx} cy={sy} r={2.15} fill="none" stroke={`url(#${uid}_screw_rim)`} strokeWidth={0.45} opacity="0.82" />
+          <circle cx={sx} cy={sy} r={1.62} fill={`url(#${uid}_screw_hd)`} />
+          <line x1={sx - 0.85} y1={sy} x2={sx + 0.85} y2={sy} stroke="#0b0d11" strokeWidth={0.48} strokeLinecap="round" />
+          <line x1={sx} y1={sy - 0.85} x2={sx} y2={sy + 0.85} stroke="#0b0d11" strokeWidth={0.48} strokeLinecap="round" />
+          <circle cx={sx - 0.55} cy={sy - 0.55} r={0.32} fill="#cfd8e3" opacity="0.55" />
+        </g>
+      ))}
+
+      {/* Stepped machined circular output-gear turret */}
+      <circle cx={125.0} cy={30.4} r={18.8} fill="#000" filter={`url(#${uid}_tsh)`} />
+      <circle cx={125.0} cy={30.4} r={18.8} fill={`url(#${uid}_turret)`} />
+      <circle cx={125.0} cy={30.4} r={18.6} fill="none" stroke={`url(#${uid}_turret_rim)`} strokeWidth={0.6} />
+      <circle cx={125.0} cy={30.4} r={16.1} fill="none" stroke="#0c0e12" strokeWidth={0.7} opacity="0.85" />
+      <circle cx={125.0} cy={30.4} r={15.3} fill="none" stroke="#3c4452" strokeWidth={0.35} opacity="0.4" />
+      <circle cx={125.0} cy={30.4} r={12.8} fill={`url(#${uid}_cavity)`} />
+      <circle cx={125.0} cy={30.4} r={12.6} fill="none" stroke="#454e5d" strokeWidth={0.35} opacity="0.28" />
+      {/* Faint internal steel/brass spline rim deep in turret bore */}
+      <circle cx={125.0} cy={30.4} r={8.9} fill="none" stroke="#5b523d" strokeWidth={0.55} strokeDasharray="0.9 0.7" opacity="0.45" />
+    </g>
+  );
+});
+
 function TinkercadServoSvg({ comp, spec, state, isSimRunning }) {
   const angle = useAnimatedServoAngle(comp, state, isSimRunning);
+  const isStdServo = spec?.imageUrl === "/components/servo-motor.png";
+  if (isStdServo) {
+    const uid = `stdServo_${String(comp?.id || "s").replace(/[^a-zA-Z0-9_-]/g, "")}`;
+    const rotDeg = angle - 90;
+    const invRot = -rotDeg;
+
+    const renderHornSolid = (fill) => (
+      <>
+        {STD_SERVO_ANGLES.map((deg) => (
+          <path key={deg} d={STD_SERVO_ARM_D} transform={`rotate(${deg})`} fill={fill} />
+        ))}
+        <circle cx={0} cy={0} r={9.4} fill={fill} />
+      </>
+    );
+
+    return (
+      <svg
+        x={0}
+        y={0}
+        width={spec.width}
+        height={spec.height}
+        viewBox="0 0 165 61"
+        preserveAspectRatio="xMidYMid meet"
+        overflow="visible"
+        pointerEvents="none"
+      >
+        <defs>
+          {/* Perforated horn silhouette mask (real see-through mounting holes) */}
+          <mask id={`${uid}_hm`} maskUnits="userSpaceOnUse" x="-42" y="-42" width="84" height="84">
+            <rect x="-42" y="-42" width="84" height="84" fill="#000000" />
+            {renderHornSolid("#ffffff")}
+            {STD_SERVO_ANGLES.map((deg) => (
+              <g key={deg} transform={`rotate(${deg})`}>
+                {STD_SERVO_HOLES.map(({ r, hr }) => (
+                  <circle key={r} cx={r} cy={0} r={hr} fill="#000000" />
+                ))}
+              </g>
+            ))}
+          </mask>
+
+          {/* World-space directional horn drop shadows */}
+          <filter id={`${uid}_hsh`} filterUnits="userSpaceOnUse" x="-48" y="-48" width="96" height="96">
+            <feGaussianBlur in="SourceAlpha" stdDeviation="1.45" />
+            <feComponentTransfer>
+              <feFuncA type="linear" slope="0.62" />
+            </feComponentTransfer>
+          </filter>
+          <filter id={`${uid}_hcao`} filterUnits="userSpaceOnUse" x="-48" y="-48" width="96" height="96">
+            <feGaussianBlur in="SourceAlpha" stdDeviation="0.45" />
+            <feComponentTransfer>
+              <feFuncA type="linear" slope="0.45" />
+            </feComponentTransfer>
+          </filter>
+
+          {/* Counter-rotated world-space overhead studio gradients */}
+          <linearGradient
+            id={`${uid}_hl`}
+            x1="-34"
+            y1="-34"
+            x2="34"
+            y2="34"
+            gradientUnits="userSpaceOnUse"
+            gradientTransform={`rotate(${invRot})`}
+          >
+            <stop offset="0%" stopColor="#fbfaf6" />
+            <stop offset="46%" stopColor="#e8e6de" />
+            <stop offset="78%" stopColor="#cfcdc4" />
+            <stop offset="100%" stopColor="#b5b3aa" />
+          </linearGradient>
+
+          <linearGradient
+            id={`${uid}_hole_bev`}
+            x1="-1.2"
+            y1="-1.2"
+            x2="1.2"
+            y2="1.2"
+            gradientUnits="userSpaceOnUse"
+            gradientTransform={`rotate(${invRot})`}
+          >
+            <stop offset="0%" stopColor="#6f6d66" stopOpacity="0.88" />
+            <stop offset="50%" stopColor="#c5c3ba" stopOpacity="0.4" />
+            <stop offset="100%" stopColor="#ffffff" stopOpacity="0.92" />
+          </linearGradient>
+
+          <linearGradient
+            id={`${uid}_hub_sk`}
+            x1="-9.6"
+            y1="-9.6"
+            x2="9.6"
+            y2="9.6"
+            gradientUnits="userSpaceOnUse"
+            gradientTransform={`rotate(${invRot})`}
+          >
+            <stop offset="0%" stopColor="#f2f0e9" />
+            <stop offset="55%" stopColor="#d5d3ca" />
+            <stop offset="100%" stopColor="#9c9a92" />
+          </linearGradient>
+
+          <linearGradient
+            id={`${uid}_hub_top`}
+            x1="-8.6"
+            y1="-8.6"
+            x2="8.6"
+            y2="8.6"
+            gradientUnits="userSpaceOnUse"
+            gradientTransform={`rotate(${invRot})`}
+          >
+            <stop offset="0%" stopColor="#fcfbf7" />
+            <stop offset="65%" stopColor="#e5e3db" />
+            <stop offset="100%" stopColor="#c7c5bc" />
+          </linearGradient>
+
+          {/* Reversed gradient inside recessed screw counterbore */}
+          <linearGradient
+            id={`${uid}_well`}
+            x1="-5.8"
+            y1="-5.8"
+            x2="5.8"
+            y2="5.8"
+            gradientUnits="userSpaceOnUse"
+            gradientTransform={`rotate(${invRot})`}
+          >
+            <stop offset="0%" stopColor="#85837b" />
+            <stop offset="52%" stopColor="#cfcdc4" />
+            <stop offset="100%" stopColor="#f6f5f0" />
+          </linearGradient>
+
+          {/* Brushed stainless-steel pan-head Phillips screw */}
+          <linearGradient
+            id={`${uid}_st`}
+            x1="-4.0"
+            y1="-4.0"
+            x2="4.0"
+            y2="4.0"
+            gradientUnits="userSpaceOnUse"
+            gradientTransform={`rotate(${invRot})`}
+          >
+            <stop offset="0%" stopColor="#f8fafc" />
+            <stop offset="28%" stopColor="#8f98a6" />
+            <stop offset="50%" stopColor="#e5eaf0" />
+            <stop offset="76%" stopColor="#565e6b" />
+            <stop offset="100%" stopColor="#c1c9d4" />
+          </linearGradient>
+        </defs>
+
+        {/* Memoized static servo chassis */}
+        <StdServoBodyStatic uid={uid} />
+
+        {/* 1. Fixed world-space soft cast shadow */}
+        <g transform="translate(126.35, 32.55)" filter={`url(#${uid}_hsh)`}>
+          <g transform={`rotate(${rotDeg})`} mask={`url(#${uid}_hm)`}>
+            <rect x={-42} y={-42} width={84} height={84} fill="#000000" />
+          </g>
+        </g>
+
+        {/* 2. Tight contact AO beneath blades */}
+        <g transform="translate(125.35, 30.85)" filter={`url(#${uid}_hcao)`}>
+          <g transform={`rotate(${rotDeg})`} mask={`url(#${uid}_hm)`}>
+            <rect x={-42} y={-42} width={84} height={84} fill="#000000" />
+          </g>
+        </g>
+
+        {/* 3. Molded nylon edge thickness wall */}
+        <g transform="translate(125.22, 30.68)">
+          <g transform={`rotate(${rotDeg})`} mask={`url(#${uid}_hm)`}>
+            <rect x={-42} y={-42} width={84} height={84} fill="#8d8b82" />
+          </g>
+        </g>
+
+        {/* 4. Sculpted pearl-ivory rotating cross horn */}
+        <g transform={`translate(125.0, 30.4) rotate(${rotDeg})`}>
+          <g mask={`url(#${uid}_hm)`}>
+            <rect x={-42} y={-42} width={84} height={84} fill={`url(#${uid}_hl)`} />
+
+            {/* Subtle molded bevel highlights and underside shade along each blade */}
+            {STD_SERVO_ANGLES.map((deg) => (
+              <g key={deg} transform={`rotate(${deg})`}>
+                <path d={STD_SERVO_ARM_CROWN_D} fill="#ffffff" opacity="0.28" />
+                <path d={STD_SERVO_ARM_SHADE_D} fill="#6b6962" opacity="0.18" />
+                {STD_SERVO_HOLES.map(({ r, hr }) => (
+                  <circle
+                    key={r}
+                    cx={r}
+                    cy={0}
+                    r={hr + 0.38}
+                    fill="none"
+                    stroke={`url(#${uid}_hole_bev)`}
+                    strokeWidth={0.68}
+                  />
+                ))}
+              </g>
+            ))}
+          </g>
+
+          {/* Subtle center hub ambient crease */}
+          <circle cx={0} cy={0} r={10.0} fill="#000000" opacity="0.18" />
+          {/* Cylindrical stepped hub boss */}
+          <circle cx={0} cy={0} r={9.4} fill={`url(#${uid}_hub_sk)`} />
+          <circle cx={0} cy={0} r={8.65} fill={`url(#${uid}_hub_top)`} />
+          {/* Recessed screw counterbore */}
+          <circle cx={0} cy={0} r={5.75} fill={`url(#${uid}_well)`} />
+          <circle cx={0} cy={0} r={4.6} fill="#252930" />
+          {/* Brushed stainless pan-head Phillips screw */}
+          <circle cx={0} cy={0} r={3.95} fill={`url(#${uid}_st)`} />
+          <rect x={-2.15} y={-0.56} width={4.3} height={1.12} rx={0.24} fill="#14181e" />
+          <rect x={-0.56} y={-2.15} width={1.12} height={4.3} rx={0.24} fill="#14181e" />
+          <line x1={-2.0} y1={0.62} x2={2.0} y2={0.62} stroke="#e2e8f0" strokeWidth={0.19} opacity="0.55" />
+          <line x1={0.62} y1={-2.0} x2={0.62} y2={2.0} stroke="#e2e8f0" strokeWidth={0.19} opacity="0.55" />
+        </g>
+      </svg>
+    );
+  }
   return (
     <svg
       x={0}
@@ -2141,7 +2610,7 @@ const MemoPlacedPart = React.memo(function MemoPlacedPart({
             state={compState}
             isSimRunning={isSimRunning}
           />
-        ) : spec.imageUrl === "/components/micro-servo-sg90.png" ? (
+        ) : (spec.imageUrl === "/components/micro-servo-sg90.png" || spec.imageUrl === "/components/servo-motor.png") ? (
           <TinkercadServoSvg
             comp={comp}
             spec={spec}
