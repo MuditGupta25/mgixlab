@@ -63,8 +63,9 @@ def execute_mpy_firmware(code: str, mcu, persistent_state: dict[str, Any] | None
         def duty_u16(self, val=None):
             if val is None:
                 return int(self._duty_255 * 65535 / 255)
-            self._duty_255 = int(round((float(val) / 65535.0) * 255.0))
-            mcu.set_pwm(self.pin_id, self._duty_255 / 255.0, self._freq)
+            ratio = max(0.0, min(1.0, float(val) / 65535.0))
+            self._duty_255 = int(round(ratio * 255.0))
+            mcu.set_pwm(self.pin_id, ratio, self._freq)
             return None
 
         def duty(self, val=None):

@@ -10460,66 +10460,30 @@ const PRECALIBRATED = {
       "imgH": 1024
     },
     "ports": {
-      "gnd": {
-        "x": 5.6,
-        "y": 6.5,
-        "label": "GND",
-        "side": "left"
-      },
-      "dt": {
-        "x": 5.6,
-        "y": 12.2,
-        "label": "DT",
-        "side": "left"
-      },
-      "sck": {
-        "x": 5.6,
-        "y": 17.8,
-        "label": "SCK",
-        "side": "left"
-      },
-      "vcc": {
-        "x": 5.6,
-        "y": 23.5,
-        "label": "VCC",
-        "side": "left"
-      },
-      "e_plus": {
-        "x": 134.4,
-        "y": 5.0,
-        "label": "E+",
-        "side": "right"
-      },
-      "e_minus": {
-        "x": 134.4,
-        "y": 9.0,
-        "label": "E-",
-        "side": "right"
-      },
-      "a_minus": {
-        "x": 134.4,
-        "y": 13.0,
-        "label": "A-",
-        "side": "right"
-      },
-      "a_plus": {
-        "x": 134.4,
-        "y": 17.0,
-        "label": "A+",
-        "side": "right"
-      },
-      "b_minus": {
-        "x": 134.4,
-        "y": 21.0,
-        "label": "B-",
-        "side": "right"
-      },
-      "b_plus": {
-        "x": 134.4,
-        "y": 25.0,
-        "label": "B+",
-        "side": "right"
-      }
+          "gnd": {
+                "x": 137.65,
+                "y": 9.64,
+                "label": "GND",
+                "side": "right"
+          },
+          "dt": {
+                "x": 137.61,
+                "y": 13.12,
+                "label": "DT",
+                "side": "right"
+          },
+          "sck": {
+                "x": 137.65,
+                "y": 16.62,
+                "label": "SCK",
+                "side": "right"
+          },
+          "vcc": {
+                "x": 137.65,
+                "y": 20.03,
+                "label": "VCC",
+                "side": "right"
+          }
     }
   },
   "sensor.bmp280": {
@@ -12339,7 +12303,7 @@ try {
   const _raw = localStorage.getItem(_MANUAL_STORAGE_KEY);
   if (_raw) {
     _MANUAL_OVERRIDES = JSON.parse(_raw) || {};
-    const _fixed = ["source.voltage_ideal", "source.dc_supply", "source.current_ideal", "mcu.arduino_pro_mini", "mcu.arduino_due", "actuator.servo_motor"];
+    const _fixed = ["source.voltage_ideal", "source.dc_supply", "source.current_ideal", "mcu.arduino_pro_mini", "mcu.arduino_due", "actuator.servo_motor", "sensor.hx711"];
     let _dirty = false;
     for (const _k of _fixed) { if (_MANUAL_OVERRIDES[_k]) { delete _MANUAL_OVERRIDES[_k]; _dirty = true; } }
     if (_dirty) try { localStorage.setItem(_MANUAL_STORAGE_KEY, JSON.stringify(_MANUAL_OVERRIDES)); } catch {}

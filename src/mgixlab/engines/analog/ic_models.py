@@ -240,10 +240,6 @@ def compile_behavioral_ic(
         add_res("iq", vcc, gnd, 1000.0)
         v_span = vdiff(vcc, gnd)
         pwr_on = _tanh_step(v_span, 2.5, 10.0)
-        drive_pin_voltage("eplus", "e_plus", gnd, f"({v_span}*{pwr_on})", r_out=10.0)
-        drive_pin_voltage("eminus", "e_minus", gnd, "0.0", r_out=10.0)
-        add_res("ina", node("a_plus"), node("a_minus"), 10000.0)
-        add_res("inb", node("b_plus"), node("b_minus"), 10000.0)
         add_res("sck_in", node("sck"), gnd, 1e6)
         drive_pin_voltage("dt", "dt", gnd, f"({v_span}*(1.0-{pwr_on}))", r_out=50.0)
         return True
