@@ -1497,6 +1497,215 @@ def compute_component_visual_states(
                 "voltage": round(vt, 3),
             }
 
+        elif model_id == "mcu.esp32_c3_supermini":
+            v5 = get_node_series(pnodes.get("5v"))
+            v3 = get_node_series(pnodes.get("3v3"))
+            vg = get_node_series(pnodes.get("gnd"))
+            g = vg[-1] if vg else 0.0
+            rail_5 = (v5[-1] - g) if v5 else 0.0
+            rail_3 = (v3[-1] - g) if v3 else 0.0
+            states[comp_id] = {
+                "kind": "mcu_breakout",
+                "powered": (rail_5 >= 3.8) or (rail_3 >= 2.7),
+                "v_5v": round(rail_5, 2),
+                "v_3v3": round(rail_3, 2),
+            }
+
+        elif model_id == "display.tft_st7735":
+            vvcc = get_node_series(pnodes.get("vcc"))
+            vgnd = get_node_series(pnodes.get("gnd"))
+            vblk = get_node_series(pnodes.get("blk"))
+            g = vgnd[-1] if vgnd else 0.0
+            v_sup = (vvcc[-1] - g) if vvcc else 0.0
+            bl_param = int(round(float(params.get("backlight", 1)))) == 1
+            bl_pin_on = ((vblk[-1] - g) >= 1.5) if vblk else True
+            states[comp_id] = {
+                "kind": "tft_display",
+                "powered": v_sup >= 2.5,
+                "backlight": bool(bl_param and bl_pin_on and v_sup >= 2.5),
+                "vcc": round(v_sup, 2),
+                "test_pattern": int(round(float(params.get("test_pattern", 1)))) == 1,
+            }
+
+        elif model_id == "actuator.bldc_motor":
+            vu = get_node_series(pnodes.get("u"))
+            vv = get_node_series(pnodes.get("v"))
+            vw = get_node_series(pnodes.get("w"))
+            u_v = vu[-1] if vu else 0.0
+            v_v = vv[-1] if vv else 0.0
+            w_v = vw[-1] if vw else 0.0
+            v_ll = max(abs(u_v - v_v), abs(v_v - w_v), abs(w_v - u_v))
+            kv = max(10.0, float(params.get("kv", 1000.0)))
+            preview_rpm = float(params.get("preview_rpm", 0.0))
+            rpm = preview_rpm if abs(preview_rpm) > 0.5 else (v_ll * kv * 0.25 if v_ll > 0.5 else 0.0)
+            states[comp_id] = {
+                "kind": "bldc_motor",
+                "v_ll": round(v_ll, 2),
+                "energized": v_ll > 0.5,
+                "rpm": round(rpm, 0),
+            }
+
+        elif model_id == "robotics.wheel":
+            rpm = float(params.get("speed_rpm", 0.0))
+            direction = -1 if float(params.get("direction", 1)) < 0 else 1
+            states[comp_id] = {
+                "kind": "wheel",
+                "rpm": round(abs(rpm) * direction, 1),
+                "diameter_mm": float(params.get("diameter_mm", 65.0)),
+            }
+
+        elif model_id == "driver.tb6612fng":
+            vvcc = get_node_series(pnodes.get("vcc"))
+            vvm = get_node_series(pnodes.get("vm"))
+            vgnd = get_node_series(pnodes.get("gnd"))
+            vstby = get_node_series(pnodes.get("stby"))
+            vao1 = get_node_series(pnodes.get("ao1"))
+            vao2 = get_node_series(pnodes.get("ao2"))
+            vbo1 = get_node_series(pnodes.get("bo1"))
+            vbo2 = get_node_series(pnodes.get("bo2"))
+            g = vgnd[-1] if vgnd else 0.0
+            stby_hi = ((vstby[-1] - g) if vstby else 0.0) > 1.4
+            va = ((vao1[-1] - vao2[-1]) if (vao1 and vao2) else 0.0)
+            vb = ((vbo1[-1] - vbo2[-1]) if (vbo1 and vbo2) else 0.0)
+            states[comp_id] = {
+                "kind": "hbridge_driver",
+                "vcc": round((vvcc[-1] - g) if vvcc else 0.0, 2),
+                "vm": round((vvm[-1] - g) if vvm else 0.0, 2),
+                "standby": not stby_hi,
+                "out_a_v": round(va, 2),
+                "out_b_v": round(vb, 2),
+            }
+
+        elif model_id == "sensor.vl53l0x":
+            vvcc = get_node_series(pnodes.get("vcc"))
+            vgnd = get_node_series(pnodes.get("gnd"))
+            dist_mm = float(params.get("distance_mm", 250.0))
+            v_sup = (vvcc[-1] - vgnd[-1]) if (vvcc and vgnd) else 0.0
+            states[comp_id] = {
+                "kind": "tof_sensor",
+                "powered": v_sup >= 2.6,
+                "vcc": round(v_sup, 2),
+                "distance_mm": round(dist_mm, 1),
+            }
+
+        elif model_id == "sensor.gy271_compass":
+            vvcc = get_node_series(pnodes.get("vcc"))
+            vgnd = get_node_series(pnodes.get("gnd"))
+            hdg = float(params.get("heading_deg", 0.0)) % 360.0
+            v_sup = (vvcc[-1] - vgnd[-1]) if (vvcc and vgnd) else 0.0
+            states[comp_id] = {
+                "kind": "compass_sensor",
+                "powered": v_sup >= 2.2,
+                "vcc": round(v_sup, 2),
+                "heading_deg": round(hdg, 1),
+            }
+
+        elif model_id == "source.lipo_3s":
+            vp = get_node_series(pnodes.get("positive") or pnodes.get("pos"))
+            vn = get_node_series(pnodes.get("negative") or pnodes.get("neg"))
+            vt = (vp[-1] - vn[-1]) if (vp and vn) else float(params.get("voltage", 11.1))
+            states[comp_id] = {
+                "kind": "battery",
+                "voltage": round(vt, 2),
+                "nominal_voltage": float(params.get("voltage", 11.1)),
+                "capacity_mah": float(params.get("capacity_mah", 2200.0)),
+            }
+
+        elif model_id == "power.lm2596_buck":
+            vip = get_node_series(pnodes.get("in_pos"))
+            vin = get_node_series(pnodes.get("in_neg"))
+            vop = get_node_series(pnodes.get("out_pos"))
+            von = get_node_series(pnodes.get("out_neg"))
+            v_in = (vip[-1] - vin[-1]) if (vip and vin) else 0.0
+            v_out = (vop[-1] - von[-1]) if (vop and von) else 0.0
+            states[comp_id] = {
+                "kind": "regulator",
+                "v_in": round(v_in, 2),
+                "v_out": round(v_out, 2),
+                "vout_target": float(params.get("vout_target", 5.0)),
+            }
+
+        elif model_id == "sensor.pi_camera":
+            vvcc = get_node_series(pnodes.get("vcc"))
+            vgnd = get_node_series(pnodes.get("gnd"))
+            v_sup = (vvcc[-1] - vgnd[-1]) if (vvcc and vgnd) else 0.0
+            active = bool(int(round(float(params.get("active", 0)))))
+            states[comp_id] = {
+                "kind": "camera_sensor",
+                "powered": v_sup >= 2.8,
+                "active": active,
+                "vcc": round(v_sup, 2),
+                "fps": int(params.get("fps", 30)),
+            }
+
+        elif model_id == "sensor.ttp223":
+            vvcc = get_node_series(pnodes.get("vcc"))
+            vgnd = get_node_series(pnodes.get("gnd"))
+            vout = get_node_series(pnodes.get("out") or pnodes.get("io") or pnodes.get("sig"))
+            touched = bool(init_state.get("touched", int(round(float(params.get("touched", 0)))) == 1))
+            v_sup = (vvcc[-1] - vgnd[-1]) if (vvcc and vgnd) else 0.0
+            states[comp_id] = {
+                "kind": "touch_sensor",
+                "touched": touched,
+                "vcc": round(v_sup, 2),
+                "out_v": round((vout[-1] - vgnd[-1]) if (vout and vgnd) else (vout[-1] if vout else 0.0), 3),
+            }
+
+        elif model_id == "switch.limit":
+            pressed = bool(init_state.get("pressed", int(round(float(params.get("pressed", 0)))) == 1))
+            states[comp_id] = {"kind": "limit_switch", "pressed": pressed, "closed": pressed}
+
+        elif model_id == "switch.rocker":
+            closed = bool(init_state.get("closed", float(params.get("closed", params.get("position", 0))) > 0.5))
+            states[comp_id] = {"kind": "rocker_switch", "closed": closed, "position": 1 if closed else 0}
+
+        elif model_id == "passive.slide_potentiometer":
+            vw = get_node_series(pnodes.get("2") or pnodes.get("wiper") or pnodes.get("w"))
+            pos_val = float(init_state.get("position", params.get("position", 0.5)))
+            if pos_val > 1.0:
+                pos_val /= 100.0
+            pos_val = max(0.0, min(1.0, pos_val))
+            r_tot = max(float(params.get("resistance", 10000.0)), 1.0)
+            states[comp_id] = {
+                "kind": "potentiometer",
+                "position": round(pos_val, 4),
+                "wiper_voltage": round(vw[-1] if vw else 0.0, 3),
+                "resistance_aw": round(r_tot * pos_val, 1),
+                "resistance_wb": round(r_tot * (1.0 - pos_val), 1),
+            }
+
+        elif model_id == "source.battery_18650":
+            vp = get_node_series(pnodes.get("positive") or pnodes.get("pos"))
+            vn = get_node_series(pnodes.get("negative") or pnodes.get("neg"))
+            vt = (vp[-1] - vn[-1]) if (vp and vn) else float(params.get("voltage", 3.7))
+            states[comp_id] = {
+                "kind": "battery",
+                "voltage": round(vt, 3),
+                "nominal_voltage": float(params.get("voltage", 3.7)),
+                "capacity_mah": float(params.get("capacity_mah", 2600.0)),
+            }
+
+        elif model_id == "sensor.joystick":
+            vvcc = get_node_series(pnodes.get("vcc"))
+            vgnd = get_node_series(pnodes.get("gnd"))
+            vvrx = get_node_series(pnodes.get("vrx"))
+            vvry = get_node_series(pnodes.get("vry"))
+            vsw = get_node_series(pnodes.get("sw"))
+            jx = max(0.0, min(1.0, float(params.get("x", 0.5))))
+            jy = max(0.0, min(1.0, float(params.get("y", 0.5))))
+            sw_pressed = int(round(float(params.get("pressed", 0)))) == 1
+            v_sup = (vvcc[-1] - vgnd[-1]) if (vvcc and vgnd) else 0.0
+            states[comp_id] = {
+                "kind": "joystick",
+                "x": round(jx, 3),
+                "y": round(jy, 3),
+                "pressed": sw_pressed,
+                "vcc": round(v_sup, 2),
+                "vrx_v": round((vvrx[-1] - vgnd[-1]) if (vvrx and vgnd) else (vvrx[-1] if vvrx else 0.0), 3),
+                "vry_v": round((vvry[-1] - vgnd[-1]) if (vvry and vgnd) else (vvry[-1] if vvry else 0.0), 3),
+                "sw_v": round((vsw[-1] - vgnd[-1]) if (vsw and vgnd) else (vsw[-1] if vsw else 0.0), 3),
+            }
+
         elif model_id == "passive.potentiometer":
             vw = get_node_series(pnodes.get("wiper") or pnodes.get("2") or pnodes.get("w"))
             raw_pos = init_state.get("position", init_state.get("wiper", params.get("position", 0.5)))
