@@ -158,6 +158,69 @@ const APP_SHELL_CSS = `
         }
       `;
 
+const SIM_TICK_PRESETS = [
+  { value: 1e-6, label: "1 µs" },
+  { value: 2e-6, label: "2 µs" },
+  { value: 5e-6, label: "5 µs" },
+  { value: 1e-5, label: "10 µs" },
+  { value: 2e-5, label: "20 µs" },
+  { value: 5e-5, label: "50 µs" },
+  { value: 1e-4, label: "100 µs" },
+  { value: 2e-4, label: "200 µs" },
+  { value: 5e-4, label: "500 µs" },
+  { value: 1e-3, label: "1 ms" },
+  { value: 2e-3, label: "2 ms" },
+  { value: 5e-3, label: "5 ms" },
+  { value: 0.01, label: "10 ms" },
+  { value: 0.02, label: "20 ms" },
+  { value: 0.05, label: "50 ms" },
+  { value: 0.1, label: "100 ms" },
+  { value: 0.2, label: "200 ms" },
+  { value: 0.5, label: "500 ms" },
+  { value: 1.0, label: "1 s" },
+];
+
+const SIM_SPEED_PRESETS = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 1.5, 2];
+
+function clampSimSpeed(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 1.0;
+  return Math.max(0.001, Math.min(2.0, n));
+}
+
+function clampSimStepDt(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 0.1;
+  return Math.max(1e-6, Math.min(1.0, n));
+}
+
+function formatSimTime(sec, stepDt = 0.1) {
+  const t = Number(sec) || 0;
+  if (t <= 0) return stepDt < 1e-3 ? "0 µs" : stepDt < 0.1 ? "0 ms" : "0.0s";
+  if (t < 1e-3) {
+    const us = t * 1e6;
+    return `${us >= 100 ? us.toFixed(0) : us >= 10 ? us.toFixed(1) : us.toFixed(2)} µs`;
+  }
+  if (t < 1) {
+    const dec = stepDt < 1e-5 ? 3 : stepDt < 1e-4 ? 2 : 1;
+    return `${(t * 1e3).toFixed(dec)} ms`;
+  }
+  const dec = stepDt < 1e-4 ? 4 : stepDt < 1e-2 ? 3 : stepDt < 0.1 ? 2 : 1;
+  return `${t.toFixed(dec)}s`;
+}
+
+function formatSpeedLabel(spd) {
+  return spd >= 1
+    ? (Number.isInteger(spd) ? `${spd}x` : `${Number(spd.toFixed(2))}x`)
+    : `${Number(spd.toFixed(3))}x`;
+}
+
+function formatNyquistLabel(stepDt) {
+  const nyq = 0.5 / Math.max(1e-6, stepDt);
+  if (nyq >= 1e3) return `~${(nyq / 1e3).toFixed(nyq >= 1e4 ? 0 : 1)} kHz`;
+  return `~${nyq.toFixed(nyq >= 10 ? 0 : 1)} Hz`;
+}
+
 export default function App() {
   const [activeView, setActiveView] = useState("workbench"); // "workbench" | "testbench"
   const [experimentName, setExperimentName] = useState("MGIXLAB Unified Circuit");
@@ -172,6 +235,28 @@ export default function App() {
   const [simPrerollState, setSimPrerollState] = useState(null);
   const simRunDurationSecRef = React.useRef(15);
   const simTargetEndTimeRef = React.useRef(null);
+  const [simSpeed, setSimSpeed] = useState(1);
+  const [simSpeedInput, setSimSpeedInput] = useState("1");
+  const [simStepDtSec, setSimStepDtSec] = useState(0.1);
+  const simSpeedRef = React.useRef(1);
+  const simStepDtRef = React.useRef(0.1);
+  simSpeedRef.current = simSpeed;
+  simStepDtRef.current = simStepDtSec;
+  const handleChangeSimSpeed = React.useCallback((val) => {
+    const clamped = clampSimSpeed(val);
+    simSpeedRef.current = clamped;
+    setSimSpeed(clamped);
+    setSimSpeedInput(String(Number(clamped.toFixed(3))));
+  }, []);
+  const handleChangeSimStepDt = React.useCallback((val) => {
+    const clamped = clampSimStepDt(val);
+    simStepDtRef.current = clamped;
+    if (typeof simSessionRef !== "undefined" && simSessionRef?.current) {
+      simSessionRef.current.pausedFrames = [];
+      simSessionRef.current.pausedStepDt = clamped;
+    }
+    setSimStepDtSec(clamped);
+  }, []);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [timeDivMs, setTimeDivMs] = useState(10);
   const [voltsDiv, setVoltsDiv] = useState(1.0);
@@ -683,13 +768,16 @@ export default function App() {
     let allTargetFramesReceived = false;
     const reorderBuffer = new Map();
     const playoutQueue = [];
-    const STEP_DT = 0.10;
+    const STEP_DT = clampSimStepDt(simStepDtRef.current);
+    const timeEps = Math.min(1e-4, STEP_DT * 0.25);
+    let lastAppliedSpeed = clampSimSpeed(simSpeedRef.current);
+    let prevRenderedSimT = null;
     const runStartSimT = simSessionRef.current.needsReset ? 0 : (simSessionRef.current.simTime || 0);
     const activeTargetEndT = simTargetEndTimeRef.current;
     const targetStopSimT =
-      activeTargetEndT !== null && activeTargetEndT > runStartSimT + 1e-4
-        ? Number(activeTargetEndT.toFixed(4))
-        : Number((runStartSimT + Math.max(STEP_DT, Math.min(150, Number(simRunDurationSecRef.current) || 15))).toFixed(4));
+      activeTargetEndT !== null && activeTargetEndT > runStartSimT + timeEps
+        ? Number(activeTargetEndT.toFixed(9))
+        : Number((runStartSimT + Math.max(STEP_DT, Math.min(150, Number(simRunDurationSecRef.current) || 15))).toFixed(9));
     const totalRunFrames = Math.max(1, Math.round((targetStopSimT - runStartSimT) / STEP_DT));
     let epochStartSimT = runStartSimT;
     let epochFramesNeeded = totalRunFrames;
@@ -701,7 +789,7 @@ export default function App() {
     const HARD_MAX_TOTAL_FLIGHT = 14;
 
     const updatePrerollBudget = (readyCount) => {
-      const frameBudgetMs = STEP_DT * 1000;
+      const frameBudgetMs = (STEP_DT * 1000) / clampSimSpeed(simSpeedRef.current);
       const effectiveStepMs = sustainedStepMs * 1.03;
       const computableDuringPlay = Math.floor((totalRunFrames * frameBudgetMs) / Math.max(1, effectiveStepMs));
       const minNeeded = Math.max(5, totalRunFrames - computableDuringPlay + 2);
@@ -856,7 +944,7 @@ export default function App() {
         simSessionRef.current.lastCompStatesObj = stableCompStates;
 
         if (typeof res.sim_time === "number") {
-          const dispTime = Number(res.sim_time.toFixed(1));
+          const dispTime = Number(res.sim_time.toFixed(9));
           setSimTimeDisplay((prev) => (prev === dispTime ? prev : dispTime));
         }
 
@@ -901,11 +989,19 @@ export default function App() {
       ) {
         return 0;
       }
+      const curSpeed = clampSimSpeed(simSpeedRef.current);
+      if (curSpeed !== lastAppliedSpeed) {
+        lastAppliedSpeed = curSpeed;
+        playoutWallOrigin = now;
+        playoutSimOrigin = prevRenderedSimT !== null ? prevRenderedSimT : (simT !== null ? simT : runStartSimT);
+        pipelineWallOrigin = now;
+        pacedDispatches = 0;
+      }
       const elapsedSimSec =
         simT !== null && simT >= playoutSimOrigin
           ? simT - playoutSimOrigin
           : renderedInEpoch * STEP_DT;
-      const targetWall = playoutWallOrigin + elapsedSimSec * 1000;
+      const targetWall = playoutWallOrigin + (elapsedSimSec * 1000) / curSpeed;
       return Math.max(0, targetWall - now);
     };
 
@@ -928,10 +1024,11 @@ export default function App() {
 
       renderedInEpoch += 1;
       totalRenderedInRun += 1;
+      prevRenderedSimT = simT !== null ? simT : (prevRenderedSimT !== null ? prevRenderedSimT + STEP_DT : runStartSimT + STEP_DT);
       applyOrderedFrame(item.res, item.wasReset);
 
       const reachedTarget =
-        (simT !== null && simT >= targetStopSimT - 1e-4) ||
+        (simT !== null && simT >= targetStopSimT - timeEps) ||
         (allTargetFramesReceived && playoutQueue.length === 0);
       if (reachedTarget) {
         playoutQueue.length = 0;
@@ -969,7 +1066,7 @@ export default function App() {
       const lastQueuedT = playoutQueue.length > 0
         ? extractFrameSimTime(playoutQueue[playoutQueue.length - 1]?.res)
         : null;
-      if (!wasReset && frameSimT !== null && lastQueuedT !== null && frameSimT <= lastQueuedT + 1e-5) {
+      if (!wasReset && frameSimT !== null && lastQueuedT !== null && frameSimT <= lastQueuedT + timeEps) {
         return;
       }
 
@@ -978,7 +1075,7 @@ export default function App() {
         wasReset,
         isFirstInEpoch: reqSeq === 1 && playoutQueue.length === 0 && totalRenderedInRun === 0,
       });
-      if (frameSimT !== null && frameSimT >= targetStopSimT - 1e-4) {
+      if (frameSimT !== null && frameSimT >= targetStopSimT - timeEps) {
         allTargetFramesReceived = true;
       }
       const totalProduced = Math.min(totalRunFrames, totalRenderedInRun + playoutQueue.length);
@@ -1020,7 +1117,7 @@ export default function App() {
         pacedDispatches = 0;
         return 0;
       }
-      const targetWall = (pipelineWallOrigin || performance.now()) + (pacedDispatches + 1) * (STEP_DT * 1000);
+      const targetWall = (pipelineWallOrigin || performance.now()) + ((pacedDispatches + 1) * (STEP_DT * 1000)) / clampSimSpeed(simSpeedRef.current);
       return Math.max(0, targetWall - performance.now());
     };
 
@@ -1227,11 +1324,12 @@ export default function App() {
     const usablePausedFrames = (
       !simSessionRef.current.needsReset &&
       !experimentDirtyRef.current &&
+      (simSessionRef.current.pausedStepDt === undefined || Math.abs(simSessionRef.current.pausedStepDt - STEP_DT) <= 1e-12) &&
       Array.isArray(savedPausedFrames)
     )
       ? savedPausedFrames.filter((item) => {
           const t = extractFrameSimTime(item?.res);
-          return typeof t !== "number" || t <= targetStopSimT + 1e-4;
+          return typeof t !== "number" || t <= targetStopSimT + timeEps;
         })
       : [];
 
@@ -1280,13 +1378,14 @@ export default function App() {
       if (pendingDirtyFlushTimer !== null) clearTimeout(pendingDirtyFlushTimer);
       if (!simSessionRef.current.needsReset && !experimentDirtyRef.current && playoutQueue.length > 0) {
         simSessionRef.current.pausedFrames = playoutQueue.map((item) => ({ res: item.res }));
+        simSessionRef.current.pausedStepDt = STEP_DT;
       } else {
         simSessionRef.current.pausedFrames = [];
       }
       playoutQueue.length = 0;
       try { epochAbortCtrl.abort(); } catch (_) {}
     };
-  }, [isSimRunning, api]);
+  }, [isSimRunning, api, simStepDtSec]);
 
   const experimentRef = React.useRef(experiment);
   const experimentDirtyRef = React.useRef(true);
@@ -1581,8 +1680,9 @@ export default function App() {
                   } else {
                     const currentT = simSessionRef.current.needsReset ? 0 : (simSessionRef.current.simTime || 0);
                     const targetT = simTargetEndTimeRef.current;
-                    if (targetT !== null && currentT < targetT - 1e-4) {
-                      simRunDurationSecRef.current = Number((targetT - currentT).toFixed(4));
+                    const _eps = Math.min(1e-4, simStepDtSec * 0.25);
+                    if (targetT !== null && currentT < targetT - _eps) {
+                      simRunDurationSecRef.current = Number((targetT - currentT).toFixed(9));
                       setScopeOpen(true);
                       setIsSimRunning(true);
                     } else {
@@ -1597,12 +1697,63 @@ export default function App() {
                   ? "Pause Simulation"
                   : simTargetEndTimeRef.current !== null &&
                     simTimeDisplay > 0 &&
-                    simTimeDisplay < simTargetEndTimeRef.current - 1e-4
-                  ? `Resume (${simTimeDisplay.toFixed(1)}s / ${simTargetEndTimeRef.current.toFixed(0)}s)`
+                    simTimeDisplay < simTargetEndTimeRef.current - Math.min(1e-4, simStepDtSec * 0.25)
+                  ? `Resume (${formatSimTime(simTimeDisplay, simStepDtSec)} / ${formatSimTime(simTargetEndTimeRef.current, simStepDtSec)})`
                   : simTimeDisplay > 0
                   ? "Continue Simulation"
                   : "Start Simulation"}
               </button>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 4, background: "#0f172a", border: "1px solid #334155", borderRadius: 6, padding: "2px 6px", height: 28, boxSizing: "border-box" }} title="Simulation tick duration (1 µs to 1 s). Lower ticks capture higher frequencies accurately but need more compute time.">
+          <span style={{ fontSize: 10.5, color: "#94a3b8", fontWeight: 600 }}>Tick</span>
+          <select
+            value={SIM_TICK_PRESETS.some((p) => Math.abs(p.value - simStepDtSec) <= 1e-12) ? String(SIM_TICK_PRESETS.find((p) => Math.abs(p.value - simStepDtSec) <= 1e-12).value) : String(simStepDtSec)}
+            onChange={(e) => handleChangeSimStepDt(e.target.value)}
+            style={{ background: "#020617", color: "#38bdf8", border: "1px solid #1e293b", borderRadius: 4, fontSize: 11, fontWeight: 600, padding: "1px 3px", cursor: "pointer", height: 22 }}
+          >
+            {SIM_TICK_PRESETS.map((p) => (
+              <option key={p.value} value={String(p.value)}>{p.label}</option>
+            ))}
+            {!SIM_TICK_PRESETS.some((p) => Math.abs(p.value - simStepDtSec) <= 1e-12) && (
+              <option value={String(simStepDtSec)}>{formatSimTime(simStepDtSec, simStepDtSec)}</option>
+            )}
+          </select>
+        </div>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 4, background: "#0f172a", border: "1px solid #334155", borderRadius: 6, padding: "2px 6px", height: 28, boxSizing: "border-box" }} title="Playback speed (0.001x slow motion to 2x fast). Live-adjustable during simulation.">
+          <span style={{ fontSize: 10.5, color: "#94a3b8", fontWeight: 600 }}>Speed</span>
+          <select
+            value={SIM_SPEED_PRESETS.some((p) => Math.abs(p - simSpeed) <= 1e-6) ? String(SIM_SPEED_PRESETS.find((p) => Math.abs(p - simSpeed) <= 1e-6)) : "custom"}
+            onChange={(e) => { if (e.target.value !== "custom") handleChangeSimSpeed(e.target.value); }}
+            style={{ background: "#020617", color: "#a7f3d0", border: "1px solid #1e293b", borderRadius: 4, fontSize: 11, fontWeight: 600, padding: "1px 3px", cursor: "pointer", height: 22 }}
+          >
+            {SIM_SPEED_PRESETS.map((spd) => (
+              <option key={spd} value={String(spd)}>{formatSpeedLabel(spd)}</option>
+            ))}
+            {!SIM_SPEED_PRESETS.some((p) => Math.abs(p - simSpeed) <= 1e-6) && (
+              <option value="custom">{formatSpeedLabel(simSpeed)}</option>
+            )}
+          </select>
+          <input
+            type="number"
+            min="0.001"
+            max="2"
+            step="any"
+            value={simSpeedInput}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setSimSpeedInput(raw);
+              const n = Number(raw);
+              if (Number.isFinite(n) && n >= 0.001 && n <= 2) {
+                simSpeedRef.current = n;
+                setSimSpeed(n);
+              }
+            }}
+            onBlur={() => handleChangeSimSpeed(simSpeedInput)}
+            onKeyDown={(e) => { if (e.key === "Enter") handleChangeSimSpeed(simSpeedInput); }}
+            aria-label="Custom simulation speed (0.001 to 2)"
+            style={{ width: 48, background: "#020617", color: "#e2e8f0", border: "1px solid #1e293b", borderRadius: 4, fontSize: 11, padding: "1px 4px", height: 20, boxSizing: "border-box" }}
+          />
+          <span style={{ fontSize: 10.5, color: "#64748b" }}>x</span>
+        </div>
         <button
           onClick={handleResetSimulation}
           title="Reset simulation clock and capacitor/MCU states to t = 0"
@@ -1617,7 +1768,7 @@ export default function App() {
             cursor: "pointer",
           }}
         >
-          Reset ({simTimeDisplay.toFixed(1)}s)
+          Reset ({formatSimTime(simTimeDisplay, simStepDtSec)})
         </button>
             </>
           )}
@@ -1717,7 +1868,7 @@ export default function App() {
               border: "1px solid #334155",
               borderRadius: 12,
               padding: "20px 22px",
-              width: 360,
+              width: 420,
               maxWidth: "92vw",
               color: "#f8fafc",
               boxShadow: "0 20px 45px rgba(0,0,0,0.55)",
@@ -1727,10 +1878,10 @@ export default function App() {
               Simulation Duration
             </div>
             <div style={{ fontSize: 12.5, color: "#94a3b8", marginBottom: 14, lineHeight: 1.45 }}>
-              How many seconds do you want to simulate? MGIXLAB will pre-calculate the minimum required buffer upfront so playback runs smoothly at 1.0x real time.
+              Configure run duration, tick resolution (1 µs to 1 s), and playback speed (0.001x to 2x). Smaller ticks capture high frequencies accurately but take more compute time.
             </div>
-            <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
-              {[10, 15, 30, 60].map((sec) => (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginBottom: 12 }}>
+              {[0.0001, 0.001, 0.01, 0.1, 1, 10, 15, 30].map((sec) => (
                 <button
                   key={sec}
                   type="button"
@@ -1747,24 +1898,24 @@ export default function App() {
                     cursor: "pointer",
                   }}
                 >
-                  {sec}s
+                  {sec < 1e-3 ? `${Math.round(sec * 1e6)}µs` : sec < 1 ? `${sec * 1e3}ms` : `${sec}s`}
                 </button>
               ))}
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>
               <input
                 type="number"
-                min="1"
+                min="0.000001"
                 max="150"
-                step="1"
+                step="any"
                 value={simDurationInput}
                 onChange={(e) => setSimDurationInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
-                    const parsed = Math.max(1, Math.min(150, Number(simDurationInput) || 15));
+                    const parsed = Math.max(1e-6, Math.min(150, Number(simDurationInput) || 15));
                     const baseT = simSessionRef.current.needsReset ? 0 : (simSessionRef.current.simTime || 0);
                     simRunDurationSecRef.current = parsed;
-                    simTargetEndTimeRef.current = Number((baseT + parsed).toFixed(4));
+                    simTargetEndTimeRef.current = Number((baseT + parsed).toFixed(9));
                     setSimDurationModalOpen(false);
                     setScopeOpen(true);
                     setIsSimRunning(true);
@@ -1782,6 +1933,71 @@ export default function App() {
               />
               <span style={{ fontSize: 12, color: "#94a3b8", fontWeight: 600 }}>sec (max 150s)</span>
             </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5, color: "#94a3b8" }}>
+                <span>Tick Duration <span style={{ color: "#38bdf8" }}>({formatNyquistLabel(simStepDtSec)} max)</span></span>
+                <select
+                  value={String(SIM_TICK_PRESETS.find((p) => Math.abs(p.value - simStepDtSec) <= 1e-12)?.value ?? simStepDtSec)}
+                  onChange={(e) => handleChangeSimStepDt(e.target.value)}
+                  style={{ background: "#020617", color: "#e2e8f0", border: "1px solid #334155", borderRadius: 6, padding: "6px 8px", fontSize: 12 }}
+                >
+                  {SIM_TICK_PRESETS.map((p) => (
+                    <option key={p.value} value={String(p.value)}>{p.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5, color: "#94a3b8" }}>
+                <span>Speed (0.001x – 2x)</span>
+                <div style={{ display: "flex", gap: 4 }}>
+                  <input
+                    type="number"
+                    min="0.001"
+                    max="2"
+                    step="any"
+                    value={simSpeedInput}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setSimSpeedInput(raw);
+                      const n = Number(raw);
+                      if (Number.isFinite(n) && n >= 0.001 && n <= 2) {
+                        simSpeedRef.current = n;
+                        setSimSpeed(n);
+                      }
+                    }}
+                    onBlur={() => handleChangeSimSpeed(simSpeedInput)}
+                    style={{ width: "100%", background: "#020617", color: "#e2e8f0", border: "1px solid #334155", borderRadius: 6, padding: "6px 8px", fontSize: 12 }}
+                  />
+                  <select
+                    value={SIM_SPEED_PRESETS.some((p) => Math.abs(p - simSpeed) <= 1e-6) ? String(SIM_SPEED_PRESETS.find((p) => Math.abs(p - simSpeed) <= 1e-6)) : ""}
+                    onChange={(e) => { if (e.target.value) handleChangeSimSpeed(e.target.value); }}
+                    style={{ background: "#020617", color: "#a7f3d0", border: "1px solid #334155", borderRadius: 6, padding: "6px 4px", fontSize: 11.5 }}
+                  >
+                    <option value="" disabled>...</option>
+                    {SIM_SPEED_PRESETS.map((spd) => (
+                      <option key={spd} value={String(spd)}>{formatSpeedLabel(spd)}</option>
+                    ))}
+                  </select>
+                </div>
+              </label>
+            </div>
+            {(() => {
+              const dVal = Math.max(1e-6, Math.min(150, Number(simDurationInput) || 15));
+              const nTicks = Math.max(1, Math.round(dVal / Math.max(1e-6, simStepDtSec)));
+              const estMin = (nTicks * 0.05) / 60;
+              const isHuge = nTicks > 5000;
+              const isMed = nTicks > 500;
+              return (
+                <div style={{ fontSize: 11.5, marginBottom: 12, padding: "7px 9px", borderRadius: 6, border: isHuge ? "1px solid #7f1d1d" : isMed ? "1px solid #78350f" : "1px solid #1e293b", background: isHuge ? "rgba(127,29,29,0.25)" : isMed ? "rgba(120,53,15,0.22)" : "#020617", color: isHuge ? "#fca5a5" : isMed ? "#fcd34d" : "#94a3b8" }}>
+                  <strong>{nTicks.toLocaleString()}</strong> ticks @ {formatSimTime(simStepDtSec, simStepDtSec)} · {formatSpeedLabel(simSpeed)}
+                  {isHuge
+                    ? ` — very long wait (~${estMin >= 60 ? `${(estMin / 60).toFixed(1)}h` : `${estMin.toFixed(0)}m`}+ est.). Consider shorter duration (e.g. 100µs–1ms).`
+                    : isMed
+                    ? " — high-resolution run; initial wait and step time will be longer."
+                    : ""}
+                </div>
+              );
+            })()}
+
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button
                 type="button"
@@ -1802,10 +2018,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  const parsed = Math.max(1, Math.min(150, Number(simDurationInput) || 15));
+                  const parsed = Math.max(1e-6, Math.min(150, Number(simDurationInput) || 15));
                   const baseT = simSessionRef.current.needsReset ? 0 : (simSessionRef.current.simTime || 0);
                   simRunDurationSecRef.current = parsed;
-                  simTargetEndTimeRef.current = Number((baseT + parsed).toFixed(4));
+                  simTargetEndTimeRef.current = Number((baseT + parsed).toFixed(9));
                   setSimDurationModalOpen(false);
                   setScopeOpen(true);
                   setIsSimRunning(true);
@@ -1821,7 +2037,7 @@ export default function App() {
                   cursor: "pointer",
                 }}
               >
-                Start ({Math.max(1, Math.min(150, Number(simDurationInput) || 15))}s)
+                Start ({Math.max(1e-6, Math.min(150, Number(simDurationInput) || 15))}s)
               </button>
             </div>
           </div>
