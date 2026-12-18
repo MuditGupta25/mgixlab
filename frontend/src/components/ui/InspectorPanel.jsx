@@ -1766,6 +1766,368 @@ const InspectorPanel = React.memo(function InspectorPanel({
     }
 
     // 23. Diodes
+    if (modelId === "display.tft_st7735") {
+      const backlight = Number(params.backlight ?? 1) === 1;
+      const pattern = Number(params.test_pattern ?? 1) === 1;
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">ST7735 1.8" TFT</div>
+            <button
+              type="button"
+              onClick={() => onUpdateComponent(selectedComponent.id, { parameters: { ...params, backlight: backlight ? 0 : 1 } })}
+              className={`w-full rounded-md py-1.5 text-xs font-semibold border transition ${backlight ? "bg-sky-500/20 border-sky-400 text-sky-300" : "bg-slate-800 border-slate-600 text-slate-200 hover:bg-slate-700"}`}
+            >
+              Backlight: {backlight ? "ON" : "OFF"}
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateComponent(selectedComponent.id, { parameters: { ...params, test_pattern: pattern ? 0 : 1 } })}
+              className={`w-full rounded-md py-1.5 text-xs font-semibold border transition ${pattern ? "bg-emerald-500/20 border-emerald-400 text-emerald-300" : "bg-slate-800 border-slate-600 text-slate-200 hover:bg-slate-700"}`}
+            >
+              Color Bars: {pattern ? "SHOWN" : "HIDDEN"}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (modelId === "actuator.bldc_motor") {
+      const kv = Number(params.kv ?? 1000);
+      const previewRpm = Number(params.preview_rpm ?? 0);
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">BLDC Brushless Motor</div>
+            <div>
+              <div className="text-[11px] text-slate-400 mb-1">KV Rating (RPM/V)</div>
+              <input
+                type="number"
+                min="100"
+                max="5000"
+                step="50"
+                value={kv}
+                onChange={(e) => onUpdateComponent(selectedComponent.id, { parameters: { ...params, kv: Math.max(100, parseFloat(e.target.value) || 1000) } })}
+                className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                <span>Preview Spin (RPM)</span>
+                <span className="font-mono text-sky-300">{Math.round(previewRpm)}</span>
+              </div>
+              <input
+                type="range"
+                min="-300"
+                max="300"
+                step="10"
+                value={previewRpm}
+                onChange={(e) => onUpdateComponent(selectedComponent.id, { parameters: { ...params, preview_rpm: parseFloat(e.target.value) } })}
+                className="w-full accent-sky-400"
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (modelId === "robotics.wheel") {
+      const speed = Number(params.speed_rpm ?? 0);
+      const dir = Number(params.direction ?? 1) < 0 ? -1 : 1;
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">Robot Drive Wheel</div>
+            <div className="flex justify-between text-[11px] text-slate-400">
+              <span>Speed (RPM)</span>
+              <span className="font-mono text-emerald-300">{Math.round(speed * dir)}</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="240"
+              step="5"
+              value={Math.abs(speed)}
+              onChange={(e) => onUpdateComponent(selectedComponent.id, { parameters: { ...params, speed_rpm: parseFloat(e.target.value) } })}
+              className="w-full accent-emerald-400"
+            />
+            <button
+              type="button"
+              onClick={() => onUpdateComponent(selectedComponent.id, { parameters: { ...params, direction: dir > 0 ? -1 : 1 } })}
+              className="w-full rounded-md py-1.5 text-xs font-semibold border border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700 transition"
+            >
+              Direction: {dir > 0 ? "CW (FORWARD)" : "CCW (REVERSE)"}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (modelId === "sensor.vl53l0x") {
+      const distMm = Number(params.distance_mm ?? 250);
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">VL53L0X Laser Distance</div>
+            <div className="flex justify-between text-[11px] text-slate-400">
+              <span>Target Distance</span>
+              <span className="font-mono text-sky-300">{Math.round(distMm)} mm ({(distMm / 10).toFixed(1)} cm)</span>
+            </div>
+            <input
+              type="range"
+              min="30"
+              max="2000"
+              step="5"
+              value={distMm}
+              onChange={(e) => onUpdateComponent(selectedComponent.id, { parameters: { ...params, distance_mm: parseFloat(e.target.value) } })}
+              className="w-full accent-sky-400"
+            />
+          </div>
+        </div>
+      );
+    }
+
+    if (modelId === "sensor.gy271_compass") {
+      const hdg = Number(params.heading_deg ?? 0);
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">GY-271 3-Axis Compass</div>
+            <div className="flex justify-between text-[11px] text-slate-400">
+              <span>Heading</span>
+              <span className="font-mono text-sky-300">{Math.round(hdg)}°</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="359"
+              step="1"
+              value={hdg}
+              onChange={(e) => onUpdateComponent(selectedComponent.id, { parameters: { ...params, heading_deg: parseFloat(e.target.value) } })}
+              className="w-full accent-sky-400"
+            />
+          </div>
+        </div>
+      );
+    }
+
+    if (modelId === "source.lipo_3s") {
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">3S LiPo Battery Pack</div>
+            <div>
+              <div className="text-[11px] text-slate-400 mb-1">Pack Voltage (V)</div>
+              <input
+                type="number"
+                min="9.0"
+                max="12.6"
+                step="0.1"
+                value={Number(params.voltage ?? 11.1)}
+                onChange={(e) => onUpdateComponent(selectedComponent.id, { parameters: { ...params, voltage: parseFloat(e.target.value) || 11.1 } })}
+                className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-400 mb-1">Internal Resistance (Ω)</div>
+              <input
+                type="number"
+                min="0.005"
+                max="1.0"
+                step="0.005"
+                value={Number(params.internal_resistance ?? 0.03)}
+                onChange={(e) => onUpdateComponent(selectedComponent.id, { parameters: { ...params, internal_resistance: Math.max(0.005, parseFloat(e.target.value) || 0.03) } })}
+                className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-100"
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (modelId === "power.lm2596_buck") {
+      const vt = Number(params.vout_target ?? 5.0);
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">LM2596 Buck Converter</div>
+            <div className="flex justify-between text-[11px] text-slate-400">
+              <span>Target Output (Vout)</span>
+              <span className="font-mono text-emerald-300">{vt.toFixed(2)} V</span>
+            </div>
+            <input
+              type="range"
+              min="1.25"
+              max="24"
+              step="0.05"
+              value={Math.min(24, vt)}
+              onChange={(e) => onUpdateComponent(selectedComponent.id, { parameters: { ...params, vout_target: parseFloat(e.target.value) } })}
+              className="w-full accent-emerald-400"
+            />
+            <input
+              type="number"
+              min="1.25"
+              max="35"
+              step="0.05"
+              value={vt}
+              onChange={(e) => onUpdateComponent(selectedComponent.id, { parameters: { ...params, vout_target: Math.max(1.25, Math.min(35, parseFloat(e.target.value) || 5.0)) } })}
+              className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-100"
+            />
+          </div>
+        </div>
+      );
+    }
+
+    if (modelId === "sensor.pi_camera") {
+      const active = Number(params.active ?? 0) === 1;
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">Pi Camera Module</div>
+            <button
+              type="button"
+              onClick={() => onUpdateComponent(selectedComponent.id, { parameters: { ...params, active: active ? 0 : 1 } })}
+              className={`w-full rounded-md py-1.5 text-xs font-semibold border transition ${active ? "bg-rose-500/20 border-rose-400 text-rose-300" : "bg-slate-800 border-slate-600 text-slate-200 hover:bg-slate-700"}`}
+            >
+              Capture: {active ? "● RECORDING" : "STANDBY"}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (modelId === "sensor.ttp223") {
+      const touched = Number(params.touched ?? 0) === 1;
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">TTP223 Touch Sensor</div>
+            <button
+              type="button"
+              onClick={() => onUpdateComponent(selectedComponent.id, { parameters: { ...params, touched: touched ? 0 : 1 }, initialState: { ...(selectedComponent.initialState || {}), touched: !touched } })}
+              className={`w-full rounded-md py-1.5 text-xs font-semibold border transition ${touched ? "bg-sky-500/20 border-sky-400 text-sky-300" : "bg-slate-800 border-slate-600 text-slate-200 hover:bg-slate-700"}`}
+            >
+              Pad State: {touched ? "TOUCHED (HIGH)" : "IDLE (LOW)"}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (modelId === "switch.limit") {
+      const pressed = Number(params.pressed ?? 0) === 1;
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">Limit Micro Switch</div>
+            <button
+              type="button"
+              onClick={() => onUpdateComponent(selectedComponent.id, { parameters: { ...params, pressed: pressed ? 0 : 1 }, initialState: { ...(selectedComponent.initialState || {}), pressed: !pressed } })}
+              className={`w-full rounded-md py-1.5 text-xs font-semibold border transition ${pressed ? "bg-emerald-500/20 border-emerald-400 text-emerald-300" : "bg-slate-800 border-slate-600 text-slate-200 hover:bg-slate-700"}`}
+            >
+              Lever: {pressed ? "PRESSED (COM→NO)" : "RELEASED (COM→NC)"}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (modelId === "switch.rocker") {
+      const closed = Boolean(selectedComponent.initialState?.closed ?? (Number(params.closed ?? params.position ?? 0) > 0.5));
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">Rocker Switch (SPST)</div>
+            <button
+              type="button"
+              onClick={() => onUpdateComponent(selectedComponent.id, { initialState: { ...(selectedComponent.initialState || {}), closed: !closed }, parameters: { ...params, closed: closed ? 0 : 1, position: closed ? 0 : 1 } })}
+              className={`w-full rounded-md py-1.5 text-xs font-semibold border transition ${closed ? "bg-emerald-500/20 border-emerald-400 text-emerald-300" : "bg-slate-800 border-slate-600 text-slate-200 hover:bg-slate-700"}`}
+            >
+              Switch: {closed ? "ON (CLOSED)" : "OFF (OPEN)"}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (modelId === "passive.slide_potentiometer") {
+      const rawPos = Number(params.position ?? 0.5);
+      const pos = Math.max(0, Math.min(1, rawPos > 1 ? rawPos / 100 : rawPos));
+      const rTot = Number(params.resistance ?? 10000);
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">Slide Potentiometer</div>
+            <div>
+              <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                <span>Slider Position</span>
+                <span className="font-mono text-sky-300">{Math.round(pos * 100)}% ({((rTot * pos) / 1000).toFixed(2)}kΩ)</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                value={pos}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  onUpdateComponent(selectedComponent.id, { parameters: { ...params, position: v }, initialState: { ...(selectedComponent.initialState || {}), position: v } });
+                }}
+                className="w-full accent-sky-400"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                <span>Total Resistance (Ω)</span>
+              </div>
+              <input
+                type="number"
+                min="100"
+                step="100"
+                value={rTot}
+                onChange={(e) => onUpdateComponent(selectedComponent.id, { parameters: { ...params, resistance: Math.max(100, Number(e.target.value) || 10000) } })}
+                className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-100"
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (modelId === "source.battery_18650") {
+      return (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 space-y-2.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">18650 Li-Ion Cell</div>
+            <div>
+              <div className="text-[11px] text-slate-400 mb-1">Voltage (V)</div>
+              <input
+                type="number"
+                min="2.5"
+                max="4.35"
+                step="0.05"
+                value={Number(params.voltage ?? 3.7)}
+                onChange={(e) => onUpdateComponent(selectedComponent.id, { parameters: { ...params, voltage: parseFloat(e.target.value) || 3.7 } })}
+                className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-400 mb-1">Internal Resistance (Ω)</div>
+              <input
+                type="number"
+                min="0.005"
+                max="2"
+                step="0.01"
+                value={Number(params.internal_resistance ?? 0.05)}
+                onChange={(e) => onUpdateComponent(selectedComponent.id, { parameters: { ...params, internal_resistance: Math.max(0.005, parseFloat(e.target.value) || 0.05) } })}
+                className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-100"
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     if (modelId === "sensor.joystick") {
     const jx = Math.min(1, Math.max(0, Number(params.x ?? 0.5)));
     const jy = Math.min(1, Math.max(0, Number(params.y ?? 0.5)));

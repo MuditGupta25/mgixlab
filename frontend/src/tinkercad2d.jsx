@@ -673,6 +673,21 @@ function TinkercadServoSvg({ comp, spec, state, isSimRunning }) {
   );
 }
 
+function getJoystickSpriteUrl(modelId, comp, compState, fallbackUrl) {
+  if (modelId !== "sensor.joystick") return fallbackUrl;
+  const pressed = Number(comp?.parameters?.pressed ?? compState?.pressed ?? 0) === 1;
+  if (pressed) return "/components/joystick-module-pressed.png";
+  const jx = Math.min(1, Math.max(0, Number(comp?.parameters?.x ?? compState?.x ?? 0.5)));
+  const jy = Math.min(1, Math.max(0, Number(comp?.parameters?.y ?? compState?.y ?? 0.5)));
+  const dx = jx - 0.5;
+  const dy = jy - 0.5;
+  if (Math.hypot(dx, dy) < 0.12) return fallbackUrl;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx < 0 ? "/components/joystick-module-left.png" : "/components/joystick-module-right.png";
+  }
+  return dy > 0 ? "/components/joystick-module-up.png" : "/components/joystick-module-down.png";
+}
+
 export function TinkercadComponentSprite({ component, active = false, isSimulating = false }) {
   usePortCalibrationVersion();
   const modelId = component?.model_id || component?.modelId || component?.type;
@@ -1601,6 +1616,190 @@ const OledDisplayOverlay = React.memo(function OledDisplayOverlay({ state, w, h 
   );
 });
 
+const SlidePotOverlay = React.memo(function SlidePotOverlay({ comp, state, onUpdateComponent, w, h }) {
+  const trackRef = useRef(null);
+  const latestParamsRef = useRef(comp?.parameters || {});
+  latestParamsRef.current = comp?.parameters || {};
+  const dragCleanupRef = useRef(null);
+
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+  }, []);
+
+  const rawPos = Number(comp?.parameters?.position ?? state?.position ?? 0.5);
+  const pos = Math.max(0, Math.min(1, rawPos > 1 ? rawPos / 100 : rawPos));
+  const rTot = Number(comp?.parameters?.resistance ?? 10000);
+  const rot = Number(comp?.rotation || 0);
+  const slotX0 = w * 0.14;
+  const slotX1 = w * 0.90;
+  const knobX = slotX0 + (slotX1 - slotX0) * pos;
+  const slotY = h * 0.5;
+
+  const updatePos = (clientX, clientY) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    const rad = (-rot * Math.PI) / 180;
+    const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+    const span = Math.max(20, rect.width * (Math.abs(Math.cos(rad)) > 0.5 ? 1 : 0) + rect.height * (Math.abs(Math.sin(rad)) > 0.5 ? 1 : 0));
+    const np = Math.round(Math.max(0, Math.min(1, 0.5 + lx / span)) * 100) / 100;
+    const nextParams = { ...latestParamsRef.current, position: np };
+    latestParamsRef.current = nextParams;
+    onUpdateComponent?.(comp.id, {
+      parameters: nextParams,
+      initialState: { ...(comp.initialState || {}), position: np },
+    });
+  };
+
+  const handleDown = (e) => {
+    e.stopPropagation();
+    updatePos(e.clientX, e.clientY);
+    const onMove = (ev) => updatePos(ev.clientX, ev.clientY);
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      dragCleanupRef.current = null;
+    };
+    dragCleanupRef.current?.();
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    dragCleanupRef.current = onUp;
+  };
+
+  return (
+    <g>
+      <rect
+        ref={trackRef}
+        x={slotX0}
+        y={slotY - 9}
+        width={slotX1 - slotX0}
+        height={18}
+        rx={4}
+        fill="transparent"
+        style={{ cursor: "ew-resize" }}
+        onMouseDown={handleDown}
+      />
+      <rect
+        x={knobX - 5}
+        y={slotY - 10}
+        width={10}
+        height={20}
+        rx={2}
+        fill="rgba(56,189,248,0.22)"
+        stroke="#38bdf8"
+        strokeWidth={1.3}
+        pointerEvents="none"
+      />
+      <text x={w / 2} y={h + 11} textAnchor="middle" fill="#cbd5e1" fontSize={8} fontFamily="monospace">
+        {Math.round(pos * 100)}% • {((rTot * pos) / 1000).toFixed(1)}kΩ
+      </text>
+    </g>
+  );
+});
+
+const JoystickOverlay = React.memo(function JoystickOverlay({ comp, state, isSimRunning, onUpdateComponent, w, h }) {
+  const padRef = useRef(null);
+  const latestParamsRef = useRef(comp?.parameters || {});
+  latestParamsRef.current = comp?.parameters || {};
+  const dragCleanupRef = useRef(null);
+
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+  }, []);
+
+  const jx = Math.min(1, Math.max(0, Number(comp?.parameters?.x ?? state?.x ?? 0.5)));
+  const jy = Math.min(1, Math.max(0, Number(comp?.parameters?.y ?? state?.y ?? 0.5)));
+  const swPressed = Number(comp?.parameters?.pressed ?? state?.pressed ?? 0) === 1;
+  const rot = Number(comp?.rotation || 0);
+  const padCx = w * 0.5;
+  const padCy = h * 0.44;
+  const padR = Math.min(w, h) * 0.27;
+
+  const updateStick = (clientX, clientY) => {
+    const el = padRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const maxR = Math.max(12, Math.min(rect.width, rect.height) / 2);
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    const rad = (-rot * Math.PI) / 180;
+    const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+    const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+    const nx = Math.round(Math.max(0, Math.min(1, 0.5 + (lx / maxR) * 0.5)) * 100) / 100;
+    const ny = Math.round(Math.max(0, Math.min(1, 0.5 - (ly / maxR) * 0.5)) * 100) / 100;
+    const nextParams = { ...latestParamsRef.current, x: nx, y: ny };
+    latestParamsRef.current = nextParams;
+    onUpdateComponent?.(comp.id, { parameters: nextParams });
+  };
+
+  const handlePadDown = (e) => {
+    e.stopPropagation();
+    updateStick(e.clientX, e.clientY);
+    const onMove = (ev) => updateStick(ev.clientX, ev.clientY);
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      dragCleanupRef.current = null;
+    };
+    dragCleanupRef.current?.();
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    dragCleanupRef.current = onUp;
+  };
+
+  const toggleSw = (e) => {
+    e.stopPropagation();
+    const nextParams = { ...latestParamsRef.current, pressed: swPressed ? 0 : 1 };
+    latestParamsRef.current = nextParams;
+    onUpdateComponent?.(comp.id, { parameters: nextParams });
+  };
+
+  const centerStick = (e) => {
+    e.stopPropagation();
+    const nextParams = { ...latestParamsRef.current, x: 0.5, y: 0.5 };
+    latestParamsRef.current = nextParams;
+    onUpdateComponent?.(comp.id, { parameters: nextParams });
+  };
+
+  return (
+    <g>
+      <circle
+        ref={padRef}
+        cx={padCx}
+        cy={padCy}
+        r={padR}
+        fill={swPressed ? "rgba(34,197,94,0.12)" : "rgba(56,189,248,0.03)"}
+        stroke={swPressed ? "#4ade80" : isSimRunning ? "rgba(56,189,248,0.45)" : "transparent"}
+        strokeWidth={1.4}
+        strokeDasharray={swPressed ? undefined : "3 3"}
+        style={{ cursor: "move" }}
+        onMouseDown={handlePadDown}
+      />
+      <g onMouseDown={toggleSw} style={{ cursor: "pointer" }}>
+        <rect x={padCx - 44} y={h + 4} width={44} height={14} rx={4} fill={swPressed ? "#065f46" : "#1e293b"} stroke={swPressed ? "#34d399" : "#64748b"} strokeWidth={0.9} />
+        <text x={padCx - 22} y={h + 13.5} textAnchor="middle" fill={swPressed ? "#6ee7b7" : "#e2e8f0"} fontSize={7.5} fontFamily="monospace" fontWeight="700">
+          {swPressed ? "SW:ON" : "SW:OFF"}
+        </text>
+      </g>
+      <g onMouseDown={centerStick} style={{ cursor: "pointer" }}>
+        <rect x={padCx + 4} y={h + 4} width={40} height={14} rx={4} fill="#1e293b" stroke="#64748b" strokeWidth={0.9} />
+        <text x={padCx + 24} y={h + 13.5} textAnchor="middle" fill="#38bdf8" fontSize={7.5} fontFamily="monospace" fontWeight="700">
+          CENTER
+        </text>
+      </g>
+      <text x={padCx} y={h + 27} textAnchor="middle" fill="#94a3b8" fontSize={7.5} fontFamily="monospace">
+        X:{Math.round(jx * 100)}% Y:{Math.round(jy * 100)}%
+      </text>
+    </g>
+  );
+});
+
 const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, modelId, spec, state, isSimRunning, onUpdateComponent }) {
   const _safeState = state || {};
   const _mId = comp?.modelId || comp?.type || "";
@@ -1679,6 +1878,297 @@ const LiveComponentOverlay = React.memo(function LiveComponentOverlay({ comp, mo
   const cx = w / 2;
   const cy = h / 2;
   const kind = state?.kind || "";
+
+  // 0d. Batch-4 Interactive Overlays (ESP32-C3, ST7735 TFT, BLDC Motor, Robot Wheel)
+  if (modelId === "mcu.esp32_c3_supermini") {
+    const pwr = isSimRunning && Boolean(state?.powered);
+    return (
+      <g pointerEvents="none">
+        <circle cx={w * 0.28} cy={h * 0.32} r={3.2} fill={pwr ? "#22c55e" : "#1e293b"} stroke={pwr ? "#86efac" : "#475569"} strokeWidth={0.8} />
+        <rect x={cx - 30} y={h + 3} width={60} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke={pwr ? "#22c55e" : "#64748b"} strokeWidth={0.8} />
+        <text x={cx} y={h + 12} textAnchor="middle" fill={pwr ? "#86efac" : "#cbd5e1"} fontSize={7.2} fontFamily="monospace" fontWeight="700">
+          {pwr ? "C3: ON" : "ESP32-C3"}
+        </text>
+      </g>
+    );
+  }
+
+  if (modelId === "display.tft_st7735") {
+    const lit = isSimRunning ? Boolean(state?.backlight) : Boolean(Number(comp.parameters?.backlight ?? 1)) && Boolean(Number(comp.parameters?.test_pattern ?? 1));
+    const showBars = lit && Boolean(Number(comp.parameters?.test_pattern ?? 1));
+    const sx = 4.7;
+    const sy = 8.4;
+    const sw = 86.8;
+    const sh = 116.9;
+    const colors = ["#ef4444", "#f59e0b", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7"];
+    return (
+      <g pointerEvents="none">
+        {isSimRunning && state?.powered ? (
+          <g>
+            <rect x={sx} y={sy} width={sw} height={sh} rx={2} fill={lit ? "#0f172a" : "#020617"} stroke="#38bdf8" strokeWidth={0.7} />
+            {showBars && colors.map((col, idx) => (
+              <rect key={col} x={sx + (sw / colors.length) * idx} y={sy + 4} width={sw / colors.length} height={sh * 0.42} fill={col} opacity={0.82} />
+            ))}
+            <text x={sx + sw / 2} y={sy + sh * 0.66} textAnchor="middle" fill={lit ? "#7dd3fc" : "#475569"} fontSize={8} fontFamily="monospace" fontWeight="700">
+              ST7735
+            </text>
+            <text x={sx + sw / 2} y={sy + sh * 0.79} textAnchor="middle" fill={lit ? "#94a3b8" : "#334155"} fontSize={6.5} fontFamily="monospace">
+              128×160 SPI
+            </text>
+          </g>
+        ) : null}
+        <rect x={cx - 28} y={h + 3} width={56} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke={isSimRunning && state?.powered ? "#38bdf8" : "#64748b"} strokeWidth={0.8} />
+        <text x={cx} y={h + 12} textAnchor="middle" fill={isSimRunning && state?.powered ? "#7dd3fc" : "#cbd5e1"} fontSize={7.2} fontFamily="monospace" fontWeight="700">
+          {isSimRunning && state?.powered ? "TFT: ON" : "TFT 1.8\""}
+        </text>
+      </g>
+    );
+  }
+
+  if (modelId === "actuator.bldc_motor") {
+    const rpm = Number(state?.rpm ?? comp.parameters?.preview_rpm ?? 0);
+    const spinning = Math.abs(rpm) > 0.5;
+    const dur = spinning ? Math.max(0.18, Math.min(2.5, 60 / Math.max(20, Math.abs(rpm)))) : 0;
+    const bCy = h * 0.34;
+    const bR = Math.min(w, h) * 0.34;
+    return (
+      <g pointerEvents="none">
+        {spinning && (
+          <g transform={`translate(${cx}, ${bCy})`}>
+            <g>
+              <animateTransform attributeName="transform" type="rotate" from={rpm >= 0 ? "0 0 0" : "360 0 0"} to={rpm >= 0 ? "360 0 0" : "0 0 0"} dur={`${dur.toFixed(2)}s`} repeatCount="indefinite" />
+              <line x1={0} y1={-bR} x2={0} y2={bR} stroke="#38bdf8" strokeWidth={2} opacity={0.8} strokeLinecap="round" />
+              <line x1={-bR} y1={0} x2={bR} y2={0} stroke="#f59e0b" strokeWidth={2} opacity={0.8} strokeLinecap="round" />
+            </g>
+          </g>
+        )}
+        <rect x={cx - 30} y={h + 3} width={60} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke={spinning ? "#38bdf8" : "#64748b"} strokeWidth={0.8} />
+        <text x={cx} y={h + 12} textAnchor="middle" fill={spinning ? "#7dd3fc" : "#cbd5e1"} fontSize={7.2} fontFamily="monospace" fontWeight="700">
+          {spinning ? `${Math.round(rpm)} RPM` : "BLDC 0 RPM"}
+        </text>
+      </g>
+    );
+  }
+
+  if (modelId === "robotics.wheel") {
+    const dir = Number(comp.parameters?.direction ?? 1) < 0 ? -1 : 1;
+    const rpm = Number(state?.rpm ?? (Math.abs(Number(comp.parameters?.speed_rpm ?? 0)) * dir));
+    const spinning = Math.abs(rpm) > 0.5;
+    const dur = spinning ? Math.max(0.25, Math.min(4.0, 60 / Math.max(15, Math.abs(rpm)))) : 0;
+    const r = Math.min(w, h) * 0.36;
+    return (
+      <g pointerEvents="none">
+        {spinning && (
+          <g transform={`translate(${cx}, ${h / 2})`}>
+            <g>
+              <animateTransform attributeName="transform" type="rotate" from={rpm >= 0 ? "0 0 0" : "360 0 0"} to={rpm >= 0 ? "360 0 0" : "0 0 0"} dur={`${dur.toFixed(2)}s`} repeatCount="indefinite" />
+              <circle cx={0} cy={-r} r={4} fill="#38bdf8" />
+              <circle cx={0} cy={r} r={4} fill="#f59e0b" opacity={0.85} />
+              <line x1={-r} y1={0} x2={r} y2={0} stroke="#38bdf8" strokeWidth={1.6} opacity={0.65} />
+            </g>
+          </g>
+        )}
+        <rect x={cx - 30} y={h + 3} width={60} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke={spinning ? "#34d399" : "#64748b"} strokeWidth={0.8} />
+        <text x={cx} y={h + 12} textAnchor="middle" fill={spinning ? "#6ee7b7" : "#cbd5e1"} fontSize={7.2} fontFamily="monospace" fontWeight="700">
+          {spinning ? `${Math.round(rpm)} RPM` : "WHEEL 0"}
+        </text>
+      </g>
+    );
+  }
+
+  // 0c. Batch-3 Interactive Overlays (TB6612FNG, VL53L0X, GY-271, LiPo 3S, LM2596, Pi Camera)
+  if (modelId === "driver.tb6612fng") {
+    const stby = Boolean(state?.standby ?? true);
+    const activeA = Math.abs(Number(state?.out_a_v ?? 0)) > 0.3;
+    const activeB = Math.abs(Number(state?.out_b_v ?? 0)) > 0.3;
+    const label = !isSimRunning ? "TB6612" : stby ? "STBY" : `A:${activeA ? "ON" : "0"} B:${activeB ? "ON" : "0"}`;
+    const color = !isSimRunning ? "#94a3b8" : stby ? "#f59e0b" : "#34d399";
+    return (
+      <g pointerEvents="none">
+        <rect x={cx - 30} y={h + 3} width={60} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke={color} strokeWidth={0.8} />
+        <text x={cx} y={h + 12} textAnchor="middle" fill={color} fontSize={7.2} fontFamily="monospace" fontWeight="700">
+          {label}
+        </text>
+      </g>
+    );
+  }
+
+  if (modelId === "sensor.vl53l0x") {
+    const distMm = Number(state?.distance_mm ?? comp.parameters?.distance_mm ?? 250);
+    const powered = Boolean(state?.powered);
+    return (
+      <g pointerEvents="none">
+        {isSimRunning && powered && (
+          <line x1={cx} y1={-16} x2={cx} y2={h * 0.25} stroke="#ef4444" strokeWidth={1.6} strokeDasharray="3 2" opacity={0.85} />
+        )}
+        <rect x={cx - 30} y={h + 3} width={60} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke={powered ? "#38bdf8" : "#64748b"} strokeWidth={0.8} />
+        <text x={cx} y={h + 12} textAnchor="middle" fill={powered ? "#7dd3fc" : "#cbd5e1"} fontSize={7.4} fontFamily="monospace" fontWeight="700">
+          {Math.round(distMm)}mm
+        </text>
+      </g>
+    );
+  }
+
+  if (modelId === "sensor.gy271_compass") {
+    const hdg = ((Number(state?.heading_deg ?? comp.parameters?.heading_deg ?? 0) % 360) + 360) % 360;
+    const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+    const card = dirs[Math.round(hdg / 45) % 8];
+    const dialCx = cx;
+    const dialCy = h * 0.42;
+    return (
+      <g pointerEvents="none">
+        <circle cx={dialCx} cy={dialCy} r={14} fill="rgba(2,6,23,0.72)" stroke="#38bdf8" strokeWidth={1} />
+        <g transform={`translate(${dialCx}, ${dialCy}) rotate(${hdg})`}>
+          <line x1={0} y1={7} x2={0} y2={-11} stroke="#ef4444" strokeWidth={2} strokeLinecap="round" />
+          <line x1={0} y1={0} x2={0} y2={9} stroke="#cbd5e1" strokeWidth={1.4} strokeLinecap="round" />
+          <circle r={2} fill="#f8fafc" />
+        </g>
+        <rect x={cx - 28} y={h + 3} width={56} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke="#38bdf8" strokeWidth={0.8} />
+        <text x={cx} y={h + 12} textAnchor="middle" fill="#e2e8f0" fontSize={7.4} fontFamily="monospace" fontWeight="700">
+          {Math.round(hdg)}° {card}
+        </text>
+      </g>
+    );
+  }
+
+  if (modelId === "source.lipo_3s") {
+    const vNom = Number(state?.voltage ?? comp.parameters?.voltage ?? 11.1);
+    return (
+      <g pointerEvents="none">
+        <rect x={cx - 32} y={h + 3} width={64} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke="#f59e0b" strokeWidth={0.8} />
+        <text x={cx} y={h + 12} textAnchor="middle" fill="#fde68a" fontSize={7.5} fontFamily="monospace" fontWeight="700">
+          3S {vNom.toFixed(1)}V
+        </text>
+      </g>
+    );
+  }
+
+  if (modelId === "power.lm2596_buck") {
+    const vOut = isSimRunning && state?.v_out !== undefined
+      ? Number(state.v_out)
+      : Number(comp.parameters?.vout_target ?? 5.0);
+    return (
+      <g pointerEvents="none">
+        <rect x={cx - 32} y={h + 3} width={64} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke="#34d399" strokeWidth={0.8} />
+        <text x={cx} y={h + 12} textAnchor="middle" fill="#6ee7b7" fontSize={7.5} fontFamily="monospace" fontWeight="700">
+          OUT {vOut.toFixed(2)}V
+        </text>
+      </g>
+    );
+  }
+
+  if (modelId === "sensor.pi_camera") {
+    const active = Boolean(Number(comp.parameters?.active ?? state?.active ?? 0));
+    const powered = Boolean(state?.powered);
+    const rec = active && (!isSimRunning || powered);
+    return (
+      <g
+        style={{ cursor: "pointer" }}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          const next = active ? 0 : 1;
+          onUpdateComponent?.(comp.id, {
+            parameters: { ...(comp.parameters || {}), active: next },
+          });
+        }}
+      >
+        <circle cx={w - 8} cy={10} r={4} fill={rec ? "#ef4444" : "#334155"} stroke="#f8fafc" strokeWidth={0.7} />
+        <rect x={cx - 22} y={h + 3} width={44} height={13} rx={3} fill="rgba(2,6,23,0.88)" stroke={rec ? "#ef4444" : "#64748b"} strokeWidth={0.8} />
+        <text x={cx} y={h + 12} textAnchor="middle" fill={rec ? "#fca5a5" : "#cbd5e1"} fontSize={7.4} fontFamily="monospace" fontWeight="700">
+          {rec ? "● REC" : "STBY"}
+        </text>
+      </g>
+    );
+  }
+
+  // 0b. Batch-2 Interactive Overlays (TTP223, Limit Switch, Rocker Switch, Slide Pot, 18650)
+  if (modelId === "sensor.ttp223") {
+    const touched = Boolean(Number(comp.parameters?.touched ?? state?.touched ?? 0));
+    return (
+      <g
+        style={{ cursor: "pointer" }}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          const next = touched ? 0 : 1;
+          onUpdateComponent?.(comp.id, {
+            parameters: { ...(comp.parameters || {}), touched: next },
+            initialState: { ...(comp.initialState || {}), touched: Boolean(next) },
+          });
+        }}
+      >
+        <circle cx={cx} cy={h * 0.34} r={Math.min(w, h) * 0.24} fill={touched ? "rgba(56,189,248,0.32)" : "rgba(56,189,248,0.06)"} stroke={touched ? "#38bdf8" : "rgba(148,163,184,0.45)"} strokeWidth={1.4} />
+        <text x={cx} y={h + 10} textAnchor="middle" fill={touched ? "#38bdf8" : "#94a3b8"} fontSize={7.5} fontFamily="monospace" fontWeight="700">
+          {touched ? "TOUCH: HIGH" : "TOUCH"}
+        </text>
+      </g>
+    );
+  }
+
+  if (modelId === "switch.limit") {
+    const pressed = Boolean(Number(comp.parameters?.pressed ?? state?.pressed ?? 0));
+    return (
+      <g
+        style={{ cursor: "pointer" }}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          const next = pressed ? 0 : 1;
+          onUpdateComponent?.(comp.id, {
+            parameters: { ...(comp.parameters || {}), pressed: next },
+            initialState: { ...(comp.initialState || {}), pressed: Boolean(next) },
+          });
+        }}
+      >
+        <rect x={cx - 24} y={h + 3} width={48} height={13} rx={4} fill={pressed ? "#065f46" : "#1e293b"} stroke={pressed ? "#34d399" : "#64748b"} strokeWidth={0.9} />
+        <text x={cx} y={h + 12} textAnchor="middle" fill={pressed ? "#6ee7b7" : "#cbd5e1"} fontSize={7.5} fontFamily="monospace" fontWeight="700">
+          {pressed ? "HIT (NO)" : "OPEN (NC)"}
+        </text>
+      </g>
+    );
+  }
+
+  if (modelId === "switch.rocker") {
+    const closed = Boolean(comp.initialState?.closed ?? (Number(comp.parameters?.closed ?? comp.parameters?.position ?? 0) > 0.5));
+    return (
+      <g
+        style={{ cursor: "pointer" }}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          const next = !closed;
+          onUpdateComponent?.(comp.id, {
+            initialState: { ...(comp.initialState || {}), closed: next },
+            parameters: { ...(comp.parameters || {}), closed: next ? 1 : 0, position: next ? 1 : 0 },
+          });
+        }}
+      >
+        <rect x={cx - 18} y={h + 3} width={36} height={13} rx={6} fill={closed ? "#065f46" : "#1e293b"} stroke={closed ? "#10b981" : "#64748b"} strokeWidth={1} />
+        <circle cx={closed ? cx + 10 : cx - 10} cy={h + 9.5} r={4} fill={closed ? "#34d399" : "#94a3b8"} />
+        <text x={cx} y={h + 24} textAnchor="middle" fill={closed ? "#34d399" : "#94a3b8"} fontSize={7.5} fontFamily="monospace" fontWeight="700">
+          {closed ? "ON" : "OFF"}
+        </text>
+      </g>
+    );
+  }
+
+  if (modelId === "passive.slide_potentiometer") {
+    return <SlidePotOverlay comp={comp} state={state} onUpdateComponent={onUpdateComponent} w={w} h={h} />;
+  }
+
+  if (modelId === "source.battery_18650") {
+    const vNom = Number(state?.voltage ?? comp.parameters?.voltage ?? 3.7);
+    return (
+      <g pointerEvents="none">
+        <rect x={cx - 24} y={h + 3} width={48} height={13} rx={3} fill="rgba(2,6,23,0.85)" stroke="#38bdf8" strokeWidth={0.8} />
+        <text x={cx} y={h + 12} textAnchor="middle" fill="#e2e8f0" fontSize={7.5} fontFamily="monospace" fontWeight="700">
+          {vNom.toFixed(2)}V
+        </text>
+      </g>
+    );
+  }
+
+  // 0. Interactive 2-Axis Analog Joystick
+  if (modelId === "sensor.joystick") {
+    return <JoystickOverlay comp={comp} state={state} isSimRunning={isSimRunning} onUpdateComponent={onUpdateComponent} w={w} h={h} />;
+  }
 
   // 1. Interactive Pushbuttons (hold mouse down to press, release to open)
   if (modelId === "switch.pushbutton" || modelId === "switch.push_button_no") {
@@ -2546,7 +3036,7 @@ const MemoPlacedPart = React.memo(function MemoPlacedPart({
           />
         ) : spec.imageUrl ? (
           <TrimmedComponentImage
-            imageUrl={spec.imageUrl}
+            imageUrl={getJoystickSpriteUrl(modelId, comp, compState, spec.imageUrl)}
             width={spec.width}
             height={spec.height}
           />
@@ -2600,7 +3090,7 @@ const MemoPlacedPart = React.memo(function MemoPlacedPart({
           }}
         />
 
-        {/lcd|oled|tm1637|max7219|seven_segment|motor|stepper|servo|voltmeter|ammeter|supply|source|gas|ultrasonic|solenoid|buzzer|relay|potentiometer|switch|button|neopixel|rgb/i.test(modelId) && (
+        {/lcd|oled|tm1637|max7219|seven_segment|motor|stepper|servo|voltmeter|ammeter|supply|source|gas|ultrasonic|solenoid|buzzer|relay|potentiometer|switch|button|neopixel|rgb|joystick|ttp223|battery_18650|tb6612|vl53|gy271|compass|lipo|lm2596|pi_camera|esp32_c3|st7735|tft|bldc|wheel/i.test(modelId) && (
           <LiveComponentOverlay
             comp={comp}
             modelId={modelId}
