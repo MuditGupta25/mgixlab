@@ -743,6 +743,8 @@ export default function App() {
     let queuedImmediate = false;
     let nextTimer = null;
     let playoutTimer = null;
+    let lastRenderWallAt = 0;
+    let lastPrerollUiAt = 0;
     let epochAbortCtrl = new AbortController();
     const initEpoch = (simSessionRef.current.epochCounter || 0) + 1;
     simSessionRef.current.epochCounter = initEpoch;
@@ -784,27 +786,31 @@ export default function App() {
     let totalRenderedInRun = 0;
     let prerollReleased = false;
     let requiredPrerollFrames = Math.min(totalRunFrames, 5);
-    const TARGET_BUFFER_FRAMES = Math.min(totalRunFrames, 15);
+    const TARGET_BUFFER_FRAMES = Math.min(totalRunFrames, Math.max(15, Math.min(250, Math.round(1.0 / STEP_DT))));
     const MAX_WINDOW = 8;
     const HARD_MAX_TOTAL_FLIGHT = 14;
 
+    const MAX_PREROLL_CAP = 5000;
     const updatePrerollBudget = (readyCount) => {
       const frameBudgetMs = (STEP_DT * 1000) / clampSimSpeed(simSpeedRef.current);
       const effectiveStepMs = sustainedStepMs * 1.03;
       const computableDuringPlay = Math.floor((totalRunFrames * frameBudgetMs) / Math.max(1, effectiveStepMs));
       const minNeeded = Math.max(5, totalRunFrames - computableDuringPlay + 2);
-      const maxPrerollForWait = Math.max(5, Math.min(15, Math.floor(2000 / Math.max(1, sustainedStepMs))));
-      requiredPrerollFrames = Math.min(totalRunFrames, minNeeded, maxPrerollForWait);
+      requiredPrerollFrames = Math.min(totalRunFrames, minNeeded, MAX_PREROLL_CAP);
 
       if (!prerollReleased) {
         const remFrames = Math.max(0, requiredPrerollFrames - readyCount);
-        const estWaitSec = Number(((remFrames * sustainedStepMs) / 1000).toFixed(1));
-        setSimPrerollState({
-          readyFrames: readyCount,
-          requiredFrames: requiredPrerollFrames,
-          totalFrames: totalRunFrames,
-          estWaitSec,
-        });
+        const nowUi = performance.now();
+        if (remFrames === 0 || readyCount <= 6 || nowUi - lastPrerollUiAt >= 120) {
+          lastPrerollUiAt = nowUi;
+          const estWaitSec = Number(((remFrames * sustainedStepMs) / 1000).toFixed(1));
+          setSimPrerollState({
+            readyFrames: readyCount,
+            requiredFrames: requiredPrerollFrames,
+            totalFrames: totalRunFrames,
+            estWaitSec,
+          });
+        }
       }
     };
 
@@ -863,26 +869,46 @@ export default function App() {
       }
     };
 
-    const applyOrderedFrame = (res, wasReset) => {
-      if (typeof res.sim_time === "number") {
-        simSessionRef.current.simTime = res.sim_time;
-      }
+    const applyOrderedFramesBatch = (batch) => {
+      if (!batch || batch.length === 0) return;
 
-      const meta = res.result.metadata || {};
+      let wfChanged = !simSessionRef.current.wfBuf;
+      if (wfChanged) {
+        simSessionRef.current.wfBuf = {};
+        simSessionRef.current.wfTimeBuf = {};
+      }
+      let wfBuf = simSessionRef.current.wfBuf;
+      let wfTimeBuf = simSessionRef.current.wfTimeBuf;
+      let latestSimTime = null;
+      let latestRawCompStates = null;
+      let latestTel = null;
+      let latestMeas = null;
+      let latestDiags = [];
+      let latestErr = null;
+
+      for (let bIdx = 0; bIdx < batch.length; bIdx++) {
+        const { res, wasReset } = batch[bIdx];
+        if (!res?.result) continue;
+        if (typeof res.sim_time === "number") {
+          latestSimTime = res.sim_time;
+          simSessionRef.current.simTime = res.sim_time;
+        }
+
+        const meta = res.result.metadata || {};
         const diags = Array.isArray(res.result.diagnostics) ? res.result.diagnostics : [];
+        if (diags.length > 0) latestDiags = diags;
         const diagErrs = diags
           .filter((d) => d.severity === "error")
           .map((d) => d.message)
           .join(" | ");
         const isDelta = Boolean(res.result.delta_series) && !wasReset;
-        let wfChanged = !simSessionRef.current.wfBuf || !isDelta;
-
-        if (wfChanged) {
-          simSessionRef.current.wfBuf = {};
-          simSessionRef.current.wfTimeBuf = {};
+        if (!isDelta) {
+          wfBuf = {};
+          wfTimeBuf = {};
+          simSessionRef.current.wfBuf = wfBuf;
+          simSessionRef.current.wfTimeBuf = wfTimeBuf;
+          wfChanged = true;
         }
-        const wfBuf = simSessionRef.current.wfBuf;
-        const wfTimeBuf = simSessionRef.current.wfTimeBuf;
         if (Array.isArray(res.result.series)) {
           for (const s of res.result.series) {
             if (s?.name && Array.isArray(s.y) && s.y.length > 0) {
@@ -900,76 +926,85 @@ export default function App() {
             }
           }
         }
-        const rawCompStates =
+        const candCompStates =
           meta.component_states && typeof meta.component_states.components === "object"
             ? meta.component_states.components
             : meta.component_states || {};
-        const prevCompStates = simSessionRef.current.lastCompStatesObj || {};
-        let anyCompChanged = Object.keys(rawCompStates).length !== Object.keys(prevCompStates).length;
-        const nextCompStates = {};
-        for (const [cid, st] of Object.entries(rawCompStates)) {
-          const prevSt = prevCompStates[cid];
-          if (st?.rows && JSON.stringify(prevSt?.rows) !== JSON.stringify(st.rows)) {
-            anyCompChanged = true;
-            nextCompStates[cid] = st;
-            continue;
-          }
-          if (prevSt && st && typeof st === "object" && typeof prevSt === "object") {
-            const stKeys = Object.keys(st);
-            const prevKeys = Object.keys(prevSt);
-            let same = stKeys.length === prevKeys.length;
-            if (same) {
-              for (let kIdx = 0; kIdx < stKeys.length; kIdx++) {
-                const k = stKeys[kIdx];
-                if (st[k] !== prevSt[k]) {
-                  same = false;
-                  break;
-                }
+        if (Object.keys(candCompStates).length > 0 || latestRawCompStates === null) {
+          latestRawCompStates = candCompStates;
+        }
+        if (meta.mcu_telemetry && Object.keys(meta.mcu_telemetry).length > 0) {
+          latestTel = meta.mcu_telemetry;
+        }
+        if (Array.isArray(res.result.measurements) && res.result.measurements.length > 0) {
+          latestMeas = res.result.measurements;
+        }
+        latestErr = res.result.status !== "VALID" ? diagErrs || res.result.status : null;
+      }
+
+      const rawCompStates = latestRawCompStates || {};
+      const prevCompStates = simSessionRef.current.lastCompStatesObj || {};
+      let anyCompChanged = Object.keys(rawCompStates).length !== Object.keys(prevCompStates).length;
+      const nextCompStates = {};
+      for (const [cid, st] of Object.entries(rawCompStates)) {
+        const prevSt = prevCompStates[cid];
+        if (st?.rows && JSON.stringify(prevSt?.rows) !== JSON.stringify(st.rows)) {
+          anyCompChanged = true;
+          nextCompStates[cid] = st;
+          continue;
+        }
+        if (prevSt && st && typeof st === "object" && typeof prevSt === "object") {
+          const stKeys = Object.keys(st);
+          const prevKeys = Object.keys(prevSt);
+          let same = stKeys.length === prevKeys.length;
+          if (same) {
+            for (let kIdx = 0; kIdx < stKeys.length; kIdx++) {
+              const k = stKeys[kIdx];
+              if (st[k] !== prevSt[k]) {
+                same = false;
+                break;
               }
             }
-            if (same) {
-              nextCompStates[cid] = prevSt;
-            } else {
-              nextCompStates[cid] = st;
-              anyCompChanged = true;
-            }
-          } else if (prevSt === st) {
+          }
+          if (same) {
             nextCompStates[cid] = prevSt;
           } else {
             nextCompStates[cid] = st;
             anyCompChanged = true;
           }
+        } else if (prevSt === st) {
+          nextCompStates[cid] = prevSt;
+        } else {
+          nextCompStates[cid] = st;
+          anyCompChanged = true;
         }
-        const stableCompStates = anyCompChanged ? nextCompStates : prevCompStates;
-        simSessionRef.current.lastCompStatesObj = stableCompStates;
+      }
+      const stableCompStates = anyCompChanged ? nextCompStates : prevCompStates;
+      simSessionRef.current.lastCompStatesObj = stableCompStates;
 
-        if (typeof res.sim_time === "number") {
-          const dispTime = Number(res.sim_time.toFixed(9));
-          setSimTimeDisplay((prev) => (prev === dispTime ? prev : dispTime));
+      if (latestSimTime !== null) {
+        const dispTime = Number(latestSimTime.toFixed(9));
+        setSimTimeDisplay((prev) => (prev === dispTime ? prev : dispTime));
+      }
+
+      setSimState((prev) => {
+        const sameTel = (!latestTel && Object.keys(prev.mcuTelemetry || {}).length === 0);
+        const sameMeas = (!latestMeas && (prev.measurements || []).length === 0);
+        const sameDiag = latestDiags.length === 0 && (prev.diagnostics || []).length === 0;
+        const sameErr = prev.error === latestErr;
+        if (!anyCompChanged && !wfChanged && sameTel && sameMeas && sameDiag && sameErr) {
+          return prev;
         }
-
-        const nextTel = meta.mcu_telemetry && Object.keys(meta.mcu_telemetry).length > 0 ? meta.mcu_telemetry : null;
-        const nextMeas = Array.isArray(res.result.measurements) && res.result.measurements.length > 0 ? res.result.measurements : null;
-        const nextErr = res.result.status !== "VALID" ? diagErrs || res.result.status : null;
-
-        setSimState((prev) => {
-          const sameTel = (!nextTel && Object.keys(prev.mcuTelemetry || {}).length === 0);
-          const sameMeas = (!nextMeas && (prev.measurements || []).length === 0);
-          const sameDiag = diags.length === 0 && (prev.diagnostics || []).length === 0;
-          const sameErr = prev.error === nextErr;
-          if (!anyCompChanged && !wfChanged && sameTel && sameMeas && sameDiag && sameErr) {
-            return prev;
-          }
-          return {
-            componentStates: stableCompStates,
-            mcuTelemetry: nextTel || (sameTel ? prev.mcuTelemetry : {}),
-            measurements: nextMeas || (sameMeas ? prev.measurements : []),
-            waveforms: wfChanged ? { ...wfBuf } : prev.waveforms,
-            waveformTimes: wfChanged ? { ...wfTimeBuf } : prev.waveformTimes,
-            diagnostics: sameDiag ? prev.diagnostics : diags,
-            error: nextErr,
-          };
-        });
+        return {
+          componentStates: stableCompStates,
+          mcuTelemetry: latestTel || (sameTel ? prev.mcuTelemetry : {}),
+          measurements: latestMeas || (sameMeas ? prev.measurements : []),
+          waveforms: wfChanged ? { ...wfBuf } : prev.waveforms,
+          waveformTimes: wfChanged ? { ...wfTimeBuf } : prev.waveformTimes,
+          diagnostics: sameDiag ? prev.diagnostics : latestDiags,
+          error: latestErr,
+        };
+      });
     };
 
     const extractFrameSimTime = (payload) => {
@@ -1009,28 +1044,47 @@ export default function App() {
       playoutTimer = null;
       if (cancelled || !prerollReleased || playoutQueue.length === 0) return;
 
-      const item = playoutQueue.shift();
-      const simT = extractFrameSimTime(item.res);
-      if (
-        item.wasReset ||
-        item.isFirstInEpoch ||
-        playoutWallOrigin === null ||
-        playoutSimOrigin === null ||
-        (simT !== null && simT < playoutSimOrigin)
-      ) {
-        playoutWallOrigin = performance.now();
-        playoutSimOrigin = simT !== null ? simT : runStartSimT + STEP_DT;
+      const batch = [];
+      let hitTarget = false;
+      const MAX_CATCHUP_BATCH = 200;
+
+      while (playoutQueue.length > 0 && batch.length < MAX_CATCHUP_BATCH) {
+        if (batch.length > 0 && computePlayoutWaitMs(playoutQueue[0]) > 0) {
+          break;
+        }
+        const item = playoutQueue.shift();
+        const simT = extractFrameSimTime(item.res);
+        if (
+          item.wasReset ||
+          item.isFirstInEpoch ||
+          playoutWallOrigin === null ||
+          playoutSimOrigin === null ||
+          (simT !== null && simT < playoutSimOrigin)
+        ) {
+          playoutWallOrigin = performance.now();
+          playoutSimOrigin = simT !== null ? simT : runStartSimT + STEP_DT;
+        }
+
+        renderedInEpoch += 1;
+        totalRenderedInRun += 1;
+        prevRenderedSimT = simT !== null ? simT : (prevRenderedSimT !== null ? prevRenderedSimT + STEP_DT : runStartSimT + STEP_DT);
+        batch.push(item);
+
+        const reachedTarget =
+          (simT !== null && simT >= targetStopSimT - timeEps) ||
+          (allTargetFramesReceived && playoutQueue.length === 0);
+        if (reachedTarget) {
+          hitTarget = true;
+          break;
+        }
       }
 
-      renderedInEpoch += 1;
-      totalRenderedInRun += 1;
-      prevRenderedSimT = simT !== null ? simT : (prevRenderedSimT !== null ? prevRenderedSimT + STEP_DT : runStartSimT + STEP_DT);
-      applyOrderedFrame(item.res, item.wasReset);
+      if (batch.length > 0) {
+        applyOrderedFramesBatch(batch);
+        lastRenderWallAt = performance.now();
+      }
 
-      const reachedTarget =
-        (simT !== null && simT >= targetStopSimT - timeEps) ||
-        (allTargetFramesReceived && playoutQueue.length === 0);
-      if (reachedTarget) {
+      if (hitTarget) {
         playoutQueue.length = 0;
         simSessionRef.current.pausedFrames = [];
         simTargetEndTimeRef.current = null;
@@ -1040,8 +1094,9 @@ export default function App() {
       }
 
       if (!cancelled && playoutQueue.length > 0) {
-        const nextWait = computePlayoutWaitMs(playoutQueue[0]);
-        playoutTimer = setTimeout(pumpPlayoutQueue, nextWait);
+        const rawWait = computePlayoutWaitMs(playoutQueue[0]);
+        const paintCooldown = Math.max(0, 16 - (performance.now() - lastRenderWallAt));
+        playoutTimer = setTimeout(pumpPlayoutQueue, Math.max(rawWait, paintCooldown));
       }
     };
 
@@ -1081,7 +1136,7 @@ export default function App() {
       const totalProduced = Math.min(totalRunFrames, totalRenderedInRun + playoutQueue.length);
       updatePrerollBudget(totalProduced);
 
-      const hasThroughputSample = totalSteadyCompleted >= 4 || totalProduced >= totalRunFrames;
+      const hasThroughputSample = totalSteadyCompleted >= 6 || totalProduced >= totalRunFrames;
       if (!prerollReleased && hasThroughputSample && (totalProduced >= requiredPrerollFrames || totalProduced >= totalRunFrames)) {
         prerollReleased = true;
         setSimPrerollState(null);
@@ -1089,7 +1144,8 @@ export default function App() {
 
       if (prerollReleased && playoutTimer === null && playoutQueue.length > 0) {
         const waitMs = computePlayoutWaitMs(playoutQueue[0]);
-        playoutTimer = setTimeout(pumpPlayoutQueue, waitMs);
+        const paintCooldown = lastRenderWallAt > 0 ? Math.max(0, 16 - (performance.now() - lastRenderWallAt)) : 0;
+        playoutTimer = setTimeout(pumpPlayoutQueue, Math.max(waitMs, paintCooldown));
       }
     };
 
@@ -1110,14 +1166,15 @@ export default function App() {
     };
 
     const getNextDispatchDelayMs = () => {
-      // Actively maintain TARGET_BUFFER_FRAMES (14) across queued + in-flight frames
+      const frameBudgetMs = (STEP_DT * 1000) / clampSimSpeed(simSpeedRef.current);
       const unrenderedAhead = playoutQueue.length + epochInFlight;
-      if (unrenderedAhead < TARGET_BUFFER_FRAMES) {
+      // Never throttle during pre-roll, buffer fill, or when backend is slower than real time
+      if (!prerollReleased || unrenderedAhead < TARGET_BUFFER_FRAMES || sustainedStepMs * 1.03 > frameBudgetMs) {
         pipelineWallOrigin = performance.now();
         pacedDispatches = 0;
         return 0;
       }
-      const targetWall = (pipelineWallOrigin || performance.now()) + ((pacedDispatches + 1) * (STEP_DT * 1000)) / clampSimSpeed(simSpeedRef.current);
+      const targetWall = (pipelineWallOrigin || performance.now()) + ((pacedDispatches + 1) * frameBudgetMs);
       return Math.max(0, targetWall - performance.now());
     };
 
