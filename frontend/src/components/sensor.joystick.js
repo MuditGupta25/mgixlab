@@ -39,5 +39,10 @@ export default {
       "y": 123.4,
       "label": "SW"
     }
+  },
+  "defaultParameters": {
+    "x": 0.5,
+    "y": 0.5,
+    "pressed": 0
   }
 };

@@ -4,29 +4,29 @@ export default {
   "label": "PNP Transistor (BJT)",
   "category": "semiconductor",
   "breadboardMountable": true,
-  "width": 108,
-  "height": 116,
-  "imageUrl": "/components/npn-transistor.png",
+  "width": 41,
+  "height": 157,
+  "imageUrl": "/components/bc557-pnp.png",
   "hitbox": {
-    "x": 32,
-    "y": 10,
-    "width": 44,
-    "height": 62
+    "x": 2,
+    "y": 6,
+    "width": 37,
+    "height": 97
   },
   "ports": {
     "collector": {
-      "x": 39,
-      "y": 104,
+      "x": 9.6,
+      "y": 155.3,
       "label": "COLLECTOR"
     },
     "base": {
-      "x": 54,
-      "y": 104,
+      "x": 20.4,
+      "y": 155.3,
       "label": "BASE"
     },
     "emitter": {
-      "x": 69,
-      "y": 104,
+      "x": 31.2,
+      "y": 155.3,
       "label": "EMITTER"
     }
   }
