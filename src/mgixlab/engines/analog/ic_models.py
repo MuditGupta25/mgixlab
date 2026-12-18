@@ -213,6 +213,198 @@ def compile_behavioral_ic(
             add_res("hall_off", out, gnd, 1e8)
         return True
 
+    if mid == "mcu.esp32_c3_supermini":
+        gnd = node("gnd")
+        n5v = node("5v")
+        n3v3 = node("3v3")
+        if is_wired("5v") and is_wired("3v3"):
+            v_in = vdiff(n5v, gnd)
+            v_reg = f"({_smooth_min(_smooth_max0(f'({v_in}-1.1)', 0.05), '3.3', 0.05)}*{_tanh_step(v_in, 2.0, 6.0)})"
+            drive_pin_voltage("ldo_3v3", "3v3", gnd, v_reg, r_out=1.0)
+        if is_wired("5v"):
+            add_res("iq_5v", n5v, gnd, 200.0)
+        if is_wired("3v3"):
+            add_res("iq_3v3", n3v3, gnd, 150.0)
+        for gp in ("gpio0", "gpio1", "gpio2", "gpio3", "gpio4", "gpio5", "gpio6", "gpio7", "gpio8", "gpio9", "gpio10", "gpio20", "gpio21"):
+            if is_wired(gp):
+                add_res(f"{gp}_hz", node(gp), gnd, 100000.0)
+        return True
+
+    if mid == "display.tft_st7735":
+        vcc = node("vcc")
+        gnd = node("gnd")
+        add_res("iq", vcc, gnd, 1000.0)
+        if is_wired("blk"):
+            add_res("blk_pd", node("blk"), gnd, 1000.0)
+        for p in ("scl", "sda", "res", "dc", "cs"):
+            if is_wired(p):
+                add_res(f"{p}_in", node(p), gnd, 100000.0)
+        return True
+
+    if mid == "actuator.bldc_motor":
+        r_ph = max(0.05, float(values.get("phase_resistance", 1.0)))
+        n_star = add_node("bldc_star")
+        for ph in ("u", "v", "w"):
+            if is_wired(ph):
+                add_res(f"r_{ph}", node(ph), n_star, r_ph)
+        add_res("star_bleed", n_star, "0", 1e6)
+        return True
+
+    if mid == "robotics.wheel":
+        return True
+
+    if mid == "driver.tb6612fng":
+        vm = node("vm")
+        vcc = node("vcc")
+        gnd = node("gnd")
+        for g_pin in ("gnd2", "gnd3"):
+            if is_wired(g_pin):
+                gn = node(g_pin)
+                if gn != gnd:
+                    add_res(f"{g_pin}_tie", gn, gnd, 0.01)
+        add_res("iq_vcc", vcc, gnd, 10000.0)
+        add_res("iq_vm", vm, gnd, 100000.0)
+        for p in ("stby", "pwma", "ain1", "ain2", "pwmb", "bin1", "bin2"):
+            add_res(f"{p}_pd", node(p), gnd, 100000.0)
+        v_vm = vdiff(vm, gnd)
+        pwr_on = _tanh_step(vdiff(vcc, gnd), 2.0, 10.0)
+        stby_on = _tanh_step(vdiff(node("stby"), gnd), 1.4, 15.0)
+        en = f"({pwr_on}*{stby_on})"
+        pwma_hi = _tanh_step(vdiff(node("pwma"), gnd), 1.4, 15.0)
+        ain1_hi = _tanh_step(vdiff(node("ain1"), gnd), 1.4, 15.0)
+        ain2_hi = _tanh_step(vdiff(node("ain2"), gnd), 1.4, 15.0)
+        drive_pin_voltage("ao1", "ao1", gnd, f"({v_vm}*{en}*{pwma_hi}*{ain1_hi}*(1.0-{ain2_hi}))", r_out=1.5)
+        drive_pin_voltage("ao2", "ao2", gnd, f"({v_vm}*{en}*{pwma_hi}*{ain2_hi}*(1.0-{ain1_hi}))", r_out=1.5)
+        pwmb_hi = _tanh_step(vdiff(node("pwmb"), gnd), 1.4, 15.0)
+        bin1_hi = _tanh_step(vdiff(node("bin1"), gnd), 1.4, 15.0)
+        bin2_hi = _tanh_step(vdiff(node("bin2"), gnd), 1.4, 15.0)
+        drive_pin_voltage("bo1", "bo1", gnd, f"({v_vm}*{en}*{pwmb_hi}*{bin1_hi}*(1.0-{bin2_hi}))", r_out=1.5)
+        drive_pin_voltage("bo2", "bo2", gnd, f"({v_vm}*{en}*{pwmb_hi}*{bin2_hi}*(1.0-{bin1_hi}))", r_out=1.5)
+        return True
+
+    if mid == "sensor.vl53l0x":
+        vcc = node("vcc")
+        gnd = node("gnd")
+        add_res("iq", vcc, gnd, 2000.0)
+        for p in ("scl", "sda", "gpio1", "xshut"):
+            if is_wired(p):
+                add_res(f"{p}_pu", node(p), vcc, 10000.0)
+        return True
+
+    if mid == "sensor.gy271_compass":
+        vcc = node("vcc")
+        gnd = node("gnd")
+        add_res("iq", vcc, gnd, 5000.0)
+        for p in ("scl", "sda"):
+            if is_wired(p):
+                add_res(f"{p}_pu", node(p), vcc, 4700.0)
+        if is_wired("drdy"):
+            add_res("drdy_pu", node("drdy"), vcc, 100000.0)
+        return True
+
+    if mid == "source.lipo_3s":
+        pos = node("positive")
+        neg = node("negative")
+        v_nom = max(3.0, float(values.get("voltage", 11.1)))
+        v_cell = v_nom / 3.0
+        r_int = max(float(values.get("internal_resistance", 0.03)), 0.005)
+        c1 = add_node("lipo_c1")
+        c2 = add_node("lipo_c2")
+        c3 = add_node("lipo_c3")
+        add_bv("cell1", c1, neg, f"{v_cell:.6f}")
+        add_bv("cell2", c2, c1, f"{v_cell:.6f}")
+        add_bv("cell3", c3, c2, f"{v_cell:.6f}")
+        add_res("esr", pos, c3, r_int)
+        if is_wired("bal_neg") and node("bal_neg") != neg:
+            add_res("bal0", node("bal_neg"), neg, 0.05)
+        if is_wired("bal_1"):
+            add_res("bal1", node("bal_1"), c1, 0.05)
+        if is_wired("bal_2"):
+            add_res("bal2", node("bal_2"), c2, 0.05)
+        if is_wired("bal_pos") and node("bal_pos") != pos:
+            add_res("bal3", node("bal_pos"), pos, 0.05)
+        return True
+
+    if mid == "power.lm2596_buck":
+        in_p = node("in_pos")
+        in_n = node("in_neg")
+        out_p = node("out_pos")
+        out_n = node("out_neg")
+        if in_n != out_n:
+            add_res("gnd_link", in_n, out_n, 0.01)
+        add_res("iq", in_p, in_n, 10000.0)
+        v_tgt = max(1.25, float(values.get("vout_target", 5.0)))
+        dropout = max(0.2, float(values.get("dropout", 1.2)))
+        v_in = vdiff(in_p, in_n)
+        v_avail = _smooth_max0(f"({v_in}-{dropout:.6f})", 0.05)
+        v_reg = f"({_smooth_min(v_avail, f'{v_tgt:.6f}', 0.05)}*{_tanh_step(v_in, 2.2, 6.0)})"
+        drive_pin_voltage("vout", "out_pos", out_n, v_reg, r_out=0.2)
+        return True
+
+    if mid == "sensor.pi_camera":
+        vcc = node("vcc")
+        gnd = node("gnd")
+        add_res("iq", vcc, gnd, 500.0)
+        for p in ("scl", "sda"):
+            if is_wired(p):
+                add_res(f"{p}_pu", node(p), vcc, 10000.0)
+        if is_wired("csi"):
+            add_res("csi_in", node("csi"), gnd, 100000.0)
+        return True
+
+    if mid == "sensor.ttp223":
+        vcc = node("vcc")
+        gnd = node("gnd")
+        add_res("iq", vcc, gnd, 100000.0)
+        touched = int(round(float(values.get("touched", values.get("pressed", 0)))))
+        v_span = vdiff(vcc, gnd)
+        pwr_on = _tanh_step(v_span, 2.0, 10.0)
+        if touched:
+            drive_pin_voltage("out", "out", gnd, f"({v_span}*{pwr_on})", r_out=100.0)
+        else:
+            drive_pin_voltage("out", "out", gnd, "0.0", r_out=100.0)
+        return True
+
+    if mid == "switch.limit":
+        com = node("com")
+        no = node("no")
+        nc = node("nc")
+        pressed = int(round(float(values.get("pressed", 0))))
+        add_res("sw_no", com, no, 0.05 if pressed else 1e8)
+        add_res("sw_nc", com, nc, 1e8 if pressed else 0.05)
+        return True
+
+    if mid == "switch.rocker":
+        na = node("a")
+        nb = node("b")
+        raw_c = values.get("closed", None)
+        closed = (float(raw_c) > 0.5) if raw_c is not None else (float(values.get("position", 0)) > 0.5)
+        add_res("sw_rk", na, nb, 0.05 if closed else 1e8)
+        return True
+
+    if mid == "passive.slide_potentiometer":
+        n1 = node("1")
+        n2 = node("2")
+        n3 = node("3")
+        r_tot = max(float(values.get("resistance", 10000.0)), 1.0)
+        pos = float(values.get("position", 0.5))
+        if pos > 1.0:
+            pos /= 100.0
+        pos = max(0.0, min(1.0, pos))
+        add_res("r12", n1, n2, max(1.0, r_tot * pos))
+        add_res("r23", n2, n3, max(1.0, r_tot * (1.0 - pos)))
+        return True
+
+    if mid == "source.battery_18650":
+        pos = node("positive")
+        neg = node("negative")
+        v_nom = float(values.get("voltage", 3.7))
+        r_int = max(float(values.get("internal_resistance", 0.05)), 0.005)
+        n_int = add_node("b18_int")
+        add_bv("vcell", n_int, neg, f"{v_nom:.6f}")
+        add_res("esr", pos, n_int, r_int)
+        return True
+
     if mid == "sensor.joystick":
         vcc = node("vcc")
         gnd = node("gnd")
