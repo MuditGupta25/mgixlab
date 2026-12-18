@@ -147,95 +147,22 @@ function useSmoothedValue(target, { mode = "quadratic", windowMs = 200, fps = 60
 
 function useAnimatedServoAngle(comp, state, isSimRunning) {
   const restAngle = Number(comp.parameters?.angle ?? 90);
+  const hasManual =
+    comp.parameters?.manual_angle !== undefined && comp.parameters?.manual_angle !== null;
   const manualLocked =
-    Boolean(comp.parameters?.manual_override) ||
-    (!isSimRunning && comp.parameters?.manual_angle !== undefined && comp.parameters?.manual_angle !== null);
+    Boolean(comp.parameters?.manual_override) || (!isSimRunning && hasManual);
 
-  const rawTarget = manualLocked && comp.parameters?.manual_angle !== undefined && comp.parameters?.manual_angle !== null
+  const rawTarget = manualLocked && hasManual
     ? Number(comp.parameters.manual_angle)
     : !isSimRunning
       ? restAngle
       : Number(state?.angle ?? restAngle);
 
-  const quantize6 = (deg) => Math.max(0, Math.min(180, Math.round(Number(deg) / 6) * 6));
-  const [stepAngle, setStepAngle] = React.useState(() => quantize6(rawTarget));
+  const clamped = Number.isFinite(rawTarget)
+    ? Math.max(0, Math.min(180, rawTarget))
+    : 90;
 
-  const queueRef = React.useRef({
-    steps: [],
-    curAngle: quantize6(rawTarget),
-    lastStepAt: performance.now(),
-    lastArrival: performance.now(),
-    emaDt: 650,
-    lastSig: "",
-  });
-
-  React.useEffect(() => {
-    const q = queueRef.current;
-    if (!isSimRunning || manualLocked) {
-      const snapped = quantize6(rawTarget);
-      q.steps = [];
-      q.curAngle = snapped;
-      q.lastSig = "";
-      setStepAngle(snapped);
-      return;
-    }
-
-    const now = performance.now();
-    const elapsed = now - q.lastArrival;
-    if (elapsed >= 40 && elapsed <= 4000) {
-      q.emaDt = Math.min(3000, Math.max(120, q.emaDt * 0.65 + elapsed * 0.35));
-    }
-    q.lastArrival = now;
-
-    const rawTl = Array.isArray(state?.timeline) ? state.timeline : [];
-    const seq = [];
-    for (const v of rawTl) {
-      const qv = quantize6(v);
-      if (seq.length === 0 || seq[seq.length - 1] !== qv) {
-        seq.push(qv);
-      }
-    }
-    const finalQ = quantize6(rawTarget);
-    if (seq.length === 0 || seq[seq.length - 1] !== finalQ) {
-      seq.push(finalQ);
-    }
-
-    const sig = `${seq.join(",")}|${Math.round(now / 30)}`;
-    if (sig !== q.lastSig) {
-      q.lastSig = sig;
-      const filtered = seq.filter((ang, idx) => idx > 0 || ang !== q.curAngle);
-      q.steps = filtered.slice(-8);
-      if (q.steps.length > 0 && q.curAngle === restAngle && q.steps.length > 1) {
-        const first = q.steps.shift();
-        q.curAngle = first;
-        q.lastStepAt = now;
-        setStepAngle(first);
-      }
-    }
-  }, [rawTarget, state?.timeline, isSimRunning, manualLocked, restAngle]);
-
-  React.useEffect(() => {
-    if (!isSimRunning || manualLocked) return;
-    let rafId;
-    const tick = (now) => {
-      const q = queueRef.current;
-      const rem = q.steps.length;
-      if (rem > 0) {
-        const dwellMs = Math.max(60, Math.min(850, q.emaDt / (rem + 0.35)));
-        if (now - q.lastStepAt >= dwellMs) {
-          const nextAng = q.steps.shift();
-          q.curAngle = nextAng;
-          q.lastStepAt = now;
-          setStepAngle(nextAng);
-        }
-      }
-      rafId = requestAnimationFrame(tick);
-    };
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [isSimRunning, manualLocked]);
-
-  return isSimRunning && !manualLocked ? stepAngle : quantize6(rawTarget);
+  return Math.round(clamped * 10) / 10;
 }
 
 function TinkercadServoOverlay({ comp, spec, state, isSimRunning, w, h, cx }) {

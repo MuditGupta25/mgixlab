@@ -174,21 +174,23 @@ def _sync_exact_servo_telemetry(
     for conn in experiment.get("connections") or []:
         if not isinstance(conn, dict):
             continue
-        src = conn.get("source") or conn.get("from")
-        dst = conn.get("target") or conn.get("to")
         endpoints: list[tuple[str, str]] = []
-        for ep in (src, dst):
+        if isinstance(conn.get("endpoints"), list):
+            raw_eps = conn["endpoints"]
+        else:
+            raw_eps = [conn.get("source") or conn.get("from"), conn.get("target") or conn.get("to")]
+        for ep in raw_eps:
             if isinstance(ep, dict) and ep.get("component_id") and ep.get("port_id"):
                 endpoints.append((str(ep["component_id"]), str(ep["port_id"]).lower()))
             elif isinstance(ep, str) and "." in ep:
                 cid, pid = ep.split(".", 1)
                 endpoints.append((cid, pid.lower()))
-        if len(endpoints) == 2:
-            (c1, p1), (c2, p2) = endpoints
-            if c2 in servo_ids:
-                pin_to_servo[(c1, p1)] = c2
-            elif c1 in servo_ids:
-                pin_to_servo[(c2, p2)] = c1
+        if len(endpoints) >= 2:
+            for i_ep, (c1, p1) in enumerate(endpoints):
+                if c1 in servo_ids:
+                    for j_ep, (c2, p2) in enumerate(endpoints):
+                        if i_ep != j_ep and c2 != c1:
+                            pin_to_servo[(c2, p2)] = c1
 
     unassigned = list(servo_ids)
     for mcu_id, tel in mcu_tel.items():
