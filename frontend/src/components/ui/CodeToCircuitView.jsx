@@ -1554,6 +1554,28 @@ void loop() {
   };
 }
 
+const CTC_DSL_STORAGE_KEY = "mgixlab_ctc_dsl_v1";
+let _ctcDslCache = null;
+
+function loadSavedCtcDsl() {
+  if (typeof _ctcDslCache === "string") return _ctcDslCache;
+  try {
+    const saved = window.localStorage.getItem(CTC_DSL_STORAGE_KEY);
+    if (typeof saved === "string") {
+      _ctcDslCache = saved;
+      return saved;
+    }
+  } catch (_) {}
+  return PRESETS[0].code;
+}
+
+function saveCtcDsl(next) {
+  _ctcDslCache = next;
+  try {
+    window.localStorage.setItem(CTC_DSL_STORAGE_KEY, next);
+  } catch (_) {}
+}
+
 export default function CodeToCircuitView({
   componentModules,
   getComponentSpec,
@@ -1562,7 +1584,14 @@ export default function CodeToCircuitView({
   onApplyCircuit,
   onCancel,
 }) {
-  const [dslText, setDslText] = useState(PRESETS[0].code);
+  const [dslText, setDslTextRaw] = useState(() => loadSavedCtcDsl());
+  const setDslText = (valOrFn) => {
+    setDslTextRaw((prev) => {
+      const next = typeof valOrFn === "function" ? valOrFn(prev) : valOrFn;
+      saveCtcDsl(next);
+      return next;
+    });
+  };
   const [enterBuildsDirect, setEnterBuildsDirect] = useState(true);
   const [catalogFilter, setCatalogFilter] = useState("");
 
@@ -1610,6 +1639,7 @@ export default function CodeToCircuitView({
 
   const handleBuild = (mode = "replace") => {
     if (parsed.builtComponents.length === 0) return;
+    saveCtcDsl(dslText);
     onApplyCircuit({
       mode,
       components: parsed.builtComponents,
