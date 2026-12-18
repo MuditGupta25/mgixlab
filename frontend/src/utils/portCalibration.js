@@ -1794,123 +1794,130 @@ const PRECALIBRATED = {
     }
   },
   "ic.a4988": {
-    "width": 141,
-    "height": 52,
-    "origWidth": 141,
-    "origHeight": 72,
-    "trim": null,
+    "width": 96,
+    "height": 110,
+    "origWidth": 96,
+    "origHeight": 110,
+    "trim": {
+      "x": 154,
+      "y": 102,
+      "w": 716,
+      "h": 820,
+      "imgW": 1024,
+      "imgH": 1024
+    },
     "ports": {
       "en": {
-        "x": 18,
-        "y": 48.5,
+        "x": 10.0,
+        "y": 7.3,
         "label": "EN",
         "pin": 1,
-        "side": "bottom"
+        "side": "left"
       },
       "vmot": {
-        "x": 18,
-        "y": 3.5,
+        "x": 88.1,
+        "y": 7.3,
         "label": "VMOT",
         "pin": 16,
-        "side": "top"
+        "side": "right"
       },
       "ms1": {
-        "x": 33,
-        "y": 48.5,
+        "x": 10.0,
+        "y": 20.7,
         "label": "MS1",
         "pin": 2,
-        "side": "bottom"
+        "side": "left"
       },
       "gnd_mot": {
-        "x": 33,
-        "y": 3.5,
+        "x": 88.1,
+        "y": 20.8,
         "label": "GND_MOT",
         "pin": 15,
-        "side": "top"
+        "side": "right"
       },
       "ms2": {
-        "x": 48,
-        "y": 48.5,
+        "x": 10.0,
+        "y": 34.4,
         "label": "MS2",
         "pin": 3,
-        "side": "bottom"
+        "side": "left"
       },
       "2b": {
-        "x": 48,
-        "y": 3.5,
+        "x": 88.1,
+        "y": 34.2,
         "label": "2B",
         "pin": 14,
-        "side": "top"
+        "side": "right"
       },
       "ms3": {
-        "x": 63,
-        "y": 48.5,
+        "x": 10.0,
+        "y": 48.0,
         "label": "MS3",
         "pin": 4,
-        "side": "bottom"
+        "side": "left"
       },
       "2a": {
-        "x": 63,
-        "y": 3.5,
+        "x": 88.1,
+        "y": 48.0,
         "label": "2A",
         "pin": 13,
-        "side": "top"
+        "side": "right"
       },
       "rst": {
-        "x": 78,
-        "y": 48.5,
+        "x": 10.0,
+        "y": 61.5,
         "label": "RST",
         "pin": 5,
-        "side": "bottom"
+        "side": "left"
       },
       "1a": {
-        "x": 78,
-        "y": 3.5,
+        "x": 88.1,
+        "y": 61.3,
         "label": "1A",
         "pin": 12,
-        "side": "top"
+        "side": "right"
       },
       "slp": {
-        "x": 93,
-        "y": 48.5,
+        "x": 10.0,
+        "y": 75.2,
         "label": "SLP",
         "pin": 6,
-        "side": "bottom"
+        "side": "left"
       },
       "1b": {
-        "x": 93,
-        "y": 3.5,
+        "x": 88.1,
+        "y": 74.9,
         "label": "1B",
         "pin": 11,
-        "side": "top"
+        "side": "right"
       },
       "step": {
-        "x": 108,
-        "y": 48.5,
+        "x": 10.0,
+        "y": 88.4,
         "label": "STEP",
         "pin": 7,
-        "side": "bottom"
+        "side": "left"
       },
       "vdd": {
-        "x": 108,
-        "y": 3.5,
+        "x": 88.1,
+        "y": 88.6,
         "label": "VDD",
         "pin": 10,
-        "side": "top"
+        "side": "right"
       },
       "dir": {
-        "x": 123,
-        "y": 48.5,
+        "x": 10.0,
+        "y": 102.3,
         "label": "DIR",
         "pin": 8,
-        "side": "bottom"
+        "side": "left"
       },
       "gnd_log": {
-        "x": 123,
-        "y": 3.5,
+        "x": 88.1,
+        "y": 102.3,
         "label": "GND_LOG",
         "pin": 9,
-        "side": "top"
+        "side": "right"
       }
     }
   },
@@ -2649,122 +2656,867 @@ const PRECALIBRATED = {
   },
   "ic.l293d": {
     "width": 141,
-    "height": 52,
+    "height": 68,
     "origWidth": 141,
-    "origHeight": 72,
-    "trim": null,
+    "origHeight": 68,
+    "trim": {
+      "x": 102,
+      "y": 315,
+      "w": 820,
+      "h": 394,
+      "imgW": 1024,
+      "imgH": 1024
+    },
     "ports": {
       "en1": {
-        "x": 18,
-        "y": 48.5,
+        "x": 5.6,
+        "y": 66.8,
         "label": "EN1",
         "pin": 1,
         "side": "bottom"
       },
       "vcc1": {
-        "x": 18,
-        "y": 3.5,
+        "x": 5.6,
+        "y": 1.0,
         "label": "VCC1",
         "pin": 16,
         "side": "top"
       },
       "in1": {
-        "x": 33,
-        "y": 48.5,
+        "x": 24.0,
+        "y": 66.8,
         "label": "IN1",
         "pin": 2,
         "side": "bottom"
       },
       "in4": {
-        "x": 33,
-        "y": 3.5,
+        "x": 24.0,
+        "y": 1.0,
         "label": "IN4",
         "pin": 15,
         "side": "top"
       },
       "out1": {
-        "x": 48,
-        "y": 48.5,
+        "x": 42.6,
+        "y": 66.8,
         "label": "OUT1",
         "pin": 3,
         "side": "bottom"
       },
       "out4": {
-        "x": 48,
-        "y": 3.5,
+        "x": 42.6,
+        "y": 1.0,
         "label": "OUT4",
         "pin": 14,
         "side": "top"
       },
       "gnd1": {
-        "x": 63,
-        "y": 48.5,
+        "x": 61.1,
+        "y": 66.8,
         "label": "GND1",
         "pin": 4,
         "side": "bottom"
       },
       "gnd4": {
-        "x": 63,
-        "y": 3.5,
+        "x": 61.1,
+        "y": 1.0,
         "label": "GND4",
         "pin": 13,
         "side": "top"
       },
       "gnd2": {
-        "x": 78,
-        "y": 48.5,
+        "x": 79.7,
+        "y": 66.8,
         "label": "GND2",
         "pin": 5,
         "side": "bottom"
       },
       "gnd3": {
-        "x": 78,
-        "y": 3.5,
+        "x": 79.7,
+        "y": 1.0,
         "label": "GND3",
         "pin": 12,
         "side": "top"
       },
       "out2": {
-        "x": 93,
-        "y": 48.5,
+        "x": 98.3,
+        "y": 66.8,
         "label": "OUT2",
         "pin": 6,
         "side": "bottom"
       },
       "out3": {
-        "x": 93,
-        "y": 3.5,
+        "x": 98.3,
+        "y": 1.0,
         "label": "OUT3",
         "pin": 11,
         "side": "top"
       },
       "in2": {
-        "x": 108,
-        "y": 48.5,
+        "x": 116.8,
+        "y": 66.8,
         "label": "IN2",
         "pin": 7,
         "side": "bottom"
       },
       "in3": {
-        "x": 108,
-        "y": 3.5,
+        "x": 116.8,
+        "y": 1.0,
         "label": "IN3",
         "pin": 10,
         "side": "top"
       },
       "vcc2": {
-        "x": 123,
-        "y": 48.5,
+        "x": 135.2,
+        "y": 66.8,
         "label": "VCC2",
         "pin": 8,
         "side": "bottom"
       },
       "en2": {
-        "x": 123,
-        "y": 3.5,
+        "x": 135.2,
+        "y": 1.0,
         "label": "EN2",
         "pin": 9,
         "side": "top"
+      }
+    }
+  },
+  "robotics.wheel": {
+    "width": 96,
+    "height": 96,
+    "origWidth": 96,
+    "origHeight": 96,
+    "trim": {
+      "x": 102,
+      "y": 102,
+      "w": 820,
+      "h": 820,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "hub": {
+        "x": 48.0,
+        "y": 48.0,
+        "label": "HUB",
+        "side": "top"
+      }
+    }
+  },
+  "actuator.bldc_motor": {
+    "width": 77,
+    "height": 138,
+    "origWidth": 77,
+    "origHeight": 138,
+    "trim": {
+      "x": 284,
+      "y": 102,
+      "w": 456,
+      "h": 820,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "u": {
+        "x": 29.2,
+        "y": 136.5,
+        "label": "U",
+        "side": "bottom"
+      },
+      "v": {
+        "x": 38.4,
+        "y": 136.5,
+        "label": "V",
+        "side": "bottom"
+      },
+      "w": {
+        "x": 47.6,
+        "y": 136.5,
+        "label": "W",
+        "side": "bottom"
+      }
+    }
+  },
+  "display.tft_st7735": {
+    "width": 96,
+    "height": 161,
+    "origWidth": 96,
+    "origHeight": 161,
+    "trim": {
+      "x": 268,
+      "y": 102,
+      "w": 488,
+      "h": 820,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "gnd": {
+        "x": 23.2,
+        "y": 155.4,
+        "label": "GND",
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 30.2,
+        "y": 155.3,
+        "label": "VCC",
+        "side": "bottom"
+      },
+      "scl": {
+        "x": 37.3,
+        "y": 155.4,
+        "label": "SCL",
+        "side": "bottom"
+      },
+      "sda": {
+        "x": 44.3,
+        "y": 155.4,
+        "label": "SDA",
+        "side": "bottom"
+      },
+      "res": {
+        "x": 51.4,
+        "y": 155.4,
+        "label": "RES",
+        "side": "bottom"
+      },
+      "dc": {
+        "x": 58.5,
+        "y": 155.4,
+        "label": "DC",
+        "side": "bottom"
+      },
+      "cs": {
+        "x": 65.6,
+        "y": 155.2,
+        "label": "CS",
+        "side": "bottom"
+      },
+      "blk": {
+        "x": 72.6,
+        "y": 155.4,
+        "label": "BLK",
+        "side": "bottom"
+      }
+    }
+  },
+  "mcu.esp32_c3_supermini": {
+    "width": 136,
+    "height": 103,
+    "origWidth": 136,
+    "origHeight": 103,
+    "trim": {
+      "x": 102,
+      "y": 202,
+      "w": 820,
+      "h": 620,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "5v": {
+        "x": 23.8,
+        "y": 6.7,
+        "label": "5V",
+        "side": "top"
+      },
+      "gnd": {
+        "x": 38.4,
+        "y": 6.7,
+        "label": "GND",
+        "side": "top"
+      },
+      "3v3": {
+        "x": 52.8,
+        "y": 6.7,
+        "label": "3V3",
+        "side": "top"
+      },
+      "gpio4": {
+        "x": 67.3,
+        "y": 6.7,
+        "label": "GP4",
+        "side": "top"
+      },
+      "gpio3": {
+        "x": 81.8,
+        "y": 6.7,
+        "label": "GP3",
+        "side": "top"
+      },
+      "gpio2": {
+        "x": 96.4,
+        "y": 6.7,
+        "label": "GP2",
+        "side": "top"
+      },
+      "gpio1": {
+        "x": 110.8,
+        "y": 6.7,
+        "label": "GP1",
+        "side": "top"
+      },
+      "gpio0": {
+        "x": 125.5,
+        "y": 6.7,
+        "label": "GP0",
+        "side": "top"
+      },
+      "gpio5": {
+        "x": 23.9,
+        "y": 95.1,
+        "label": "GP5",
+        "side": "bottom"
+      },
+      "gpio6": {
+        "x": 38.3,
+        "y": 95.1,
+        "label": "GP6",
+        "side": "bottom"
+      },
+      "gpio7": {
+        "x": 52.9,
+        "y": 95.1,
+        "label": "GP7",
+        "side": "bottom"
+      },
+      "gpio8": {
+        "x": 67.3,
+        "y": 95.1,
+        "label": "GP8",
+        "side": "bottom"
+      },
+      "gpio9": {
+        "x": 81.8,
+        "y": 95.1,
+        "label": "GP9",
+        "side": "bottom"
+      },
+      "gpio10": {
+        "x": 96.4,
+        "y": 95.1,
+        "label": "GP10",
+        "side": "bottom"
+      },
+      "gpio20": {
+        "x": 111.0,
+        "y": 95.1,
+        "label": "RX/20",
+        "side": "bottom"
+      },
+      "gpio21": {
+        "x": 125.4,
+        "y": 95.1,
+        "label": "TX/21",
+        "side": "bottom"
+      }
+    }
+  },
+  "sensor.pi_camera": {
+    "width": 49,
+    "height": 132,
+    "origWidth": 49,
+    "origHeight": 132,
+    "trim": {
+      "x": 361,
+      "y": 102,
+      "w": 302,
+      "h": 820,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 13.1,
+        "y": 130.6,
+        "label": "3V3",
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 18.8,
+        "y": 130.6,
+        "label": "GND",
+        "side": "bottom"
+      },
+      "scl": {
+        "x": 24.4,
+        "y": 130.6,
+        "label": "SCL",
+        "side": "bottom"
+      },
+      "sda": {
+        "x": 30.1,
+        "y": 130.6,
+        "label": "SDA",
+        "side": "bottom"
+      },
+      "csi": {
+        "x": 35.7,
+        "y": 130.6,
+        "label": "CSI",
+        "side": "bottom"
+      }
+    }
+  },
+  "power.lm2596_buck": {
+    "width": 156,
+    "height": 78,
+    "origWidth": 156,
+    "origHeight": 78,
+    "trim": {
+      "x": 102,
+      "y": 307,
+      "w": 820,
+      "h": 410,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "in_pos": {
+        "x": 10.5,
+        "y": 12.3,
+        "label": "IN+",
+        "side": "left"
+      },
+      "in_neg": {
+        "x": 10.5,
+        "y": 65.5,
+        "label": "IN-",
+        "side": "left"
+      },
+      "out_pos": {
+        "x": 145.3,
+        "y": 12.3,
+        "label": "OUT+",
+        "side": "right"
+      },
+      "out_neg": {
+        "x": 145.3,
+        "y": 65.5,
+        "label": "OUT-",
+        "side": "right"
+      }
+    }
+  },
+  "source.lipo_3s": {
+    "width": 176,
+    "height": 49,
+    "origWidth": 176,
+    "origHeight": 49,
+    "trim": {
+      "x": 102,
+      "y": 397,
+      "w": 820,
+      "h": 230,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "positive": {
+        "x": 167.4,
+        "y": 12.7,
+        "label": "XT60 +",
+        "side": "right"
+      },
+      "negative": {
+        "x": 167.4,
+        "y": 20.2,
+        "label": "XT60 -",
+        "side": "right"
+      },
+      "bal_neg": {
+        "x": 144.9,
+        "y": 39.6,
+        "label": "B-",
+        "side": "bottom"
+      },
+      "bal_1": {
+        "x": 152.6,
+        "y": 39.6,
+        "label": "B1",
+        "side": "bottom"
+      },
+      "bal_2": {
+        "x": 160.3,
+        "y": 39.6,
+        "label": "B2",
+        "side": "bottom"
+      },
+      "bal_pos": {
+        "x": 168.1,
+        "y": 39.6,
+        "label": "B+",
+        "side": "bottom"
+      }
+    }
+  },
+  "sensor.gy271_compass": {
+    "width": 104,
+    "height": 97,
+    "origWidth": 104,
+    "origHeight": 97,
+    "trim": {
+      "x": 102,
+      "y": 129,
+      "w": 820,
+      "h": 766,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 16.7,
+        "y": 85.9,
+        "label": "VCC",
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 34.3,
+        "y": 85.9,
+        "label": "GND",
+        "side": "bottom"
+      },
+      "scl": {
+        "x": 51.9,
+        "y": 85.9,
+        "label": "SCL",
+        "side": "bottom"
+      },
+      "sda": {
+        "x": 69.5,
+        "y": 85.9,
+        "label": "SDA",
+        "side": "bottom"
+      },
+      "drdy": {
+        "x": 87.1,
+        "y": 85.9,
+        "label": "DRDY",
+        "side": "bottom"
+      }
+    }
+  },
+  "sensor.vl53l0x": {
+    "width": 132,
+    "height": 71,
+    "origWidth": 132,
+    "origHeight": 71,
+    "trim": {
+      "x": 102,
+      "y": 291,
+      "w": 820,
+      "h": 442,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vcc": {
+        "x": 33.7,
+        "y": 62.3,
+        "label": "VCC",
+        "side": "bottom"
+      },
+      "gnd": {
+        "x": 46.6,
+        "y": 62.3,
+        "label": "GND",
+        "side": "bottom"
+      },
+      "scl": {
+        "x": 59.5,
+        "y": 62.3,
+        "label": "SCL",
+        "side": "bottom"
+      },
+      "sda": {
+        "x": 72.4,
+        "y": 62.3,
+        "label": "SDA",
+        "side": "bottom"
+      },
+      "gpio1": {
+        "x": 85.2,
+        "y": 62.3,
+        "label": "GPIO1",
+        "side": "bottom"
+      },
+      "xshut": {
+        "x": 98.1,
+        "y": 62.3,
+        "label": "XSHUT",
+        "side": "bottom"
+      }
+    }
+  },
+  "driver.tb6612fng": {
+    "width": 104,
+    "height": 121,
+    "origWidth": 104,
+    "origHeight": 121,
+    "trim": {
+      "x": 161,
+      "y": 102,
+      "w": 702,
+      "h": 820,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "vm": {
+        "x": 9.5,
+        "y": 16.2,
+        "label": "VM",
+        "side": "left"
+      },
+      "vcc": {
+        "x": 9.5,
+        "y": 29.1,
+        "label": "VCC",
+        "side": "left"
+      },
+      "gnd": {
+        "x": 9.5,
+        "y": 41.5,
+        "label": "GND",
+        "side": "left"
+      },
+      "ao1": {
+        "x": 9.5,
+        "y": 53.8,
+        "label": "AO1",
+        "side": "left"
+      },
+      "ao2": {
+        "x": 9.5,
+        "y": 66.6,
+        "label": "AO2",
+        "side": "left"
+      },
+      "bo2": {
+        "x": 9.5,
+        "y": 79.2,
+        "label": "BO2",
+        "side": "left"
+      },
+      "bo1": {
+        "x": 9.5,
+        "y": 91.2,
+        "label": "BO1",
+        "side": "left"
+      },
+      "gnd2": {
+        "x": 9.5,
+        "y": 104.1,
+        "label": "GND",
+        "side": "left"
+      },
+      "pwma": {
+        "x": 94.3,
+        "y": 16.5,
+        "label": "PWMA",
+        "side": "right"
+      },
+      "ain2": {
+        "x": 94.3,
+        "y": 29.0,
+        "label": "AIN2",
+        "side": "right"
+      },
+      "ain1": {
+        "x": 94.3,
+        "y": 41.5,
+        "label": "AIN1",
+        "side": "right"
+      },
+      "stby": {
+        "x": 94.3,
+        "y": 53.6,
+        "label": "STBY",
+        "side": "right"
+      },
+      "bin1": {
+        "x": 94.3,
+        "y": 66.2,
+        "label": "BIN1",
+        "side": "right"
+      },
+      "bin2": {
+        "x": 94.3,
+        "y": 78.7,
+        "label": "BIN2",
+        "side": "right"
+      },
+      "pwmb": {
+        "x": 94.3,
+        "y": 91.6,
+        "label": "PWMB",
+        "side": "right"
+      },
+      "gnd3": {
+        "x": 94.3,
+        "y": 103.7,
+        "label": "GND",
+        "side": "right"
+      }
+    }
+  },
+  "source.battery_18650": {
+    "width": 156,
+    "height": 41,
+    "origWidth": 156,
+    "origHeight": 41,
+    "trim": {
+      "x": 102,
+      "y": 403,
+      "w": 820,
+      "h": 218,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "negative": {
+        "x": 2.3,
+        "y": 20.5,
+        "label": "NEG (-)",
+        "side": "left"
+      },
+      "positive": {
+        "x": 154.1,
+        "y": 20.5,
+        "label": "POS (+)",
+        "side": "right"
+      }
+    }
+  },
+  "passive.slide_potentiometer": {
+    "width": 180,
+    "height": 28,
+    "origWidth": 180,
+    "origHeight": 28,
+    "trim": {
+      "x": 102,
+      "y": 452,
+      "w": 820,
+      "h": 120,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "1": {
+        "x": 1.8,
+        "y": 3.4,
+        "label": "A (1)",
+        "side": "left"
+      },
+      "2": {
+        "x": 1.8,
+        "y": 13.9,
+        "label": "WIPER (2)",
+        "side": "left"
+      },
+      "3": {
+        "x": 1.8,
+        "y": 24.4,
+        "label": "B (3)",
+        "side": "left"
+      }
+    }
+  },
+  "switch.rocker": {
+    "width": 78,
+    "height": 86,
+    "origWidth": 78,
+    "origHeight": 86,
+    "trim": {
+      "x": 138,
+      "y": 102,
+      "w": 748,
+      "h": 820,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "a": {
+        "x": 20.3,
+        "y": 84.8,
+        "label": "A",
+        "side": "bottom"
+      },
+      "b": {
+        "x": 57.6,
+        "y": 84.8,
+        "label": "B",
+        "side": "bottom"
+      }
+    }
+  },
+  "switch.limit": {
+    "width": 112,
+    "height": 62,
+    "origWidth": 112,
+    "origHeight": 62,
+    "trim": {
+      "x": 102,
+      "y": 285,
+      "w": 820,
+      "h": 454,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "com": {
+        "x": 10.8,
+        "y": 60.5,
+        "label": "COM",
+        "side": "bottom"
+      },
+      "no": {
+        "x": 27.0,
+        "y": 60.5,
+        "label": "NO",
+        "side": "bottom"
+      },
+      "nc": {
+        "x": 43.3,
+        "y": 60.5,
+        "label": "NC",
+        "side": "bottom"
+      }
+    }
+  },
+  "sensor.ttp223": {
+    "width": 69,
+    "height": 96,
+    "origWidth": 69,
+    "origHeight": 96,
+    "trim": {
+      "x": 217,
+      "y": 102,
+      "w": 590,
+      "h": 820,
+      "imgW": 1024,
+      "imgH": 1024
+    },
+    "ports": {
+      "gnd": {
+        "x": 24.7,
+        "y": 89.0,
+        "label": "GND",
+        "side": "bottom"
+      },
+      "out": {
+        "x": 34.4,
+        "y": 89.0,
+        "label": "I/O",
+        "side": "bottom"
+      },
+      "vcc": {
+        "x": 44.1,
+        "y": 89.0,
+        "label": "VCC",
+        "side": "bottom"
       }
     }
   },
@@ -8204,32 +8956,32 @@ const PRECALIBRATED = {
     }
   },
   "semiconductor.bjt_pnp": {
-    "width": 42,
+    "width": 41,
     "height": 157,
-    "origWidth": 58,
-    "origHeight": 216,
+    "origWidth": 41,
+    "origHeight": 157,
     "trim": {
-      "x": 402,
-      "y": 101,
-      "w": 220,
-      "h": 822,
+      "x": 404,
+      "y": 102,
+      "w": 216,
+      "h": 820,
       "imgW": 1024,
       "imgH": 1024
     },
     "ports": {
       "collector": {
-        "x": 9.8,
-        "y": 149.2,
+        "x": 9.6,
+        "y": 155.3,
         "label": "COLLECTOR"
       },
       "base": {
-        "x": 20.8,
-        "y": 149.2,
+        "x": 20.4,
+        "y": 155.3,
         "label": "BASE"
       },
       "emitter": {
-        "x": 32.1,
-        "y": 149.2,
+        "x": 31.2,
+        "y": 155.3,
         "label": "EMITTER"
       }
     }

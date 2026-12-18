@@ -155,6 +155,24 @@ import comp_switch_spst from "./switch.spst.js";
 import comp_switch_toggle_spdt from "./switch.toggle_spdt.js";
 import comp_timer_ne555 from "./timer.ne555.js";
 
+import comp_passive_slide_potentiometer from "./passive.slide_potentiometer.js";
+import comp_sensor_ttp223 from "./sensor.ttp223.js";
+import comp_source_battery_18650 from "./source.battery_18650.js";
+import comp_switch_limit from "./switch.limit.js";
+import comp_switch_rocker from "./switch.rocker.js";
+
+import comp_driver_tb6612fng from "./driver.tb6612fng.js";
+import comp_power_lm2596_buck from "./power.lm2596_buck.js";
+import comp_sensor_gy271_compass from "./sensor.gy271_compass.js";
+import comp_sensor_pi_camera from "./sensor.pi_camera.js";
+import comp_sensor_vl53l0x from "./sensor.vl53l0x.js";
+import comp_source_lipo_3s from "./source.lipo_3s.js";
+
+import comp_actuator_bldc_motor from "./actuator.bldc_motor.js";
+import comp_display_tft_st7735 from "./display.tft_st7735.js";
+import comp_mcu_esp32_c3_supermini from "./mcu.esp32_c3_supermini.js";
+import comp_robotics_wheel from "./robotics.wheel.js";
+
 export const MODEL_ALIASES = {
   "mcu.esp32_nodemcu": "mcu.esp8266",
   "mcu.stm32_bluepill": "mcu.stm32",
@@ -198,6 +216,41 @@ export const MODEL_ALIASES = {
   "arduino_uno_r4_wifi": "mcu.arduino_uno_r4_wifi",
   "nano_33_iot": "mcu.arduino_nano_33_iot",
   "arduino_nano_33_iot": "mcu.arduino_nano_33_iot",
+  "ttp223": "sensor.ttp223",
+  "touch_sensor": "sensor.ttp223",
+  "limit_switch": "switch.limit",
+  "micro_switch": "switch.limit",
+  "rocker_switch": "switch.rocker",
+  "rocker": "switch.rocker",
+  "slide_pot": "passive.slide_potentiometer",
+  "slide_potentiometer": "passive.slide_potentiometer",
+  "18650": "source.battery_18650",
+  "battery_18650": "source.battery_18650",
+  "tb6612fng": "driver.tb6612fng",
+  "tb6612": "driver.tb6612fng",
+  "vl53l0x": "sensor.vl53l0x",
+  "tof_sensor": "sensor.vl53l0x",
+  "gy271": "sensor.gy271_compass",
+  "hmc5883l": "sensor.gy271_compass",
+  "qmc5883l": "sensor.gy271_compass",
+  "compass": "sensor.gy271_compass",
+  "lipo_3s": "source.lipo_3s",
+  "lipo": "source.lipo_3s",
+  "lm2596": "power.lm2596_buck",
+  "buck_converter": "power.lm2596_buck",
+  "pi_camera": "sensor.pi_camera",
+  "picam": "sensor.pi_camera",
+  "esp32_c3": "mcu.esp32_c3_supermini",
+  "esp32_c3_supermini": "mcu.esp32_c3_supermini",
+  "c3_supermini": "mcu.esp32_c3_supermini",
+  "st7735": "display.tft_st7735",
+  "tft_st7735": "display.tft_st7735",
+  "tft": "display.tft_st7735",
+  "bldc": "actuator.bldc_motor",
+  "bldc_motor": "actuator.bldc_motor",
+  "brushless_motor": "actuator.bldc_motor",
+  "wheel": "robotics.wheel",
+  "robot_wheel": "robotics.wheel",
 };
 
 export function resolveModelId(modelId) {
@@ -366,7 +419,22 @@ export const COMPONENT_MODULES = [
   comp_switch_spdt,
   comp_switch_spst,
   comp_switch_toggle_spdt,
-  comp_timer_ne555
+  comp_timer_ne555,
+  comp_passive_slide_potentiometer,
+  comp_sensor_ttp223,
+  comp_source_battery_18650,
+  comp_switch_limit,
+  comp_switch_rocker,
+  comp_driver_tb6612fng,
+  comp_power_lm2596_buck,
+  comp_sensor_gy271_compass,
+  comp_sensor_pi_camera,
+  comp_sensor_vl53l0x,
+  comp_source_lipo_3s,
+  comp_actuator_bldc_motor,
+  comp_display_tft_st7735,
+  comp_mcu_esp32_c3_supermini,
+  comp_robotics_wheel
 ];
 
 export const COMPONENT_BY_ID = Object.fromEntries(
