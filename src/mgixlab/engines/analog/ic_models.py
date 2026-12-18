@@ -1,3 +1,4 @@
+import math
 from mgixlab.ir.analog import AnalogElement, AnalogNode
 
 
@@ -42,6 +43,7 @@ def compile_behavioral_ic(
     extra_nodes: list[AnalogNode],
     analysis_type: str = "dc_operating_point",
     initial_voltages: dict | None = None,
+    window_start_time: float = 0.0,
 ) -> bool:
     from mgixlab.components._solver_bridge import normalize_solver_model_id, expand_port_aliases
     cid = component.id
@@ -255,6 +257,79 @@ def compile_behavioral_ic(
             drive_pin_voltage("miso", "miso", gnd, vdiff(vcc, gnd), r_out=1000.0)
         return True
 
+    _t0 = float(window_start_time or 0.0)
+    if not math.isfinite(_t0) or _t0 < 0.0:
+        _t0 = 0.0
+    _t_abs = f"(time+{_t0:.12g})" if _t0 > 0.0 else "time"
+
+    def _sin_time_expr(freq_hz: float) -> str:
+        if _t0 > 0.0:
+            _ph0 = (freq_hz * _t0) % 1.0
+            return f"sin(6.28318530718*({freq_hz}*time+{_ph0:.12g}))"
+        return f"sin(6.28318530718*{freq_hz}*time)"
+
+    if mid in {"source.clock", "digital.clock"}:
+        n_out = node("out")
+        gnd = node("gnd") if is_wired("gnd") else "0"
+        freq = max(0.1, float(values.get("frequency_hz", values.get("frequency", 1000.0))))
+        duty = max(0.0, min(1.0, float(values.get("duty_cycle", values.get("duty", 0.5)))))
+        v_def = float(values.get("voltage", values.get("high_voltage", values.get("amplitude", 5.0))))
+        if is_wired("vcc"):
+            v_span = vdiff(node("vcc"), gnd)
+            en_thresh = f"(0.4*({v_span}))"
+        else:
+            v_span = f"{v_def:.12g}"
+            en_thresh = f"{0.4 * v_def:.12g}"
+        if is_wired("en"):
+            en_ok = _tanh_step(f"(({vdiff(node('en'), gnd)})-({en_thresh}))", 0.0, 20.0)
+        else:
+            en_ok = "1.0"
+        if n_out != gnd:
+            if analysis_type == "transient":
+                if duty <= 0.0:
+                    clk_hi = "0.0"
+                elif duty >= 1.0:
+                    clk_hi = "1.0"
+                elif abs(duty - 0.5) <= 1e-6:
+                    clk_hi = _tanh_step(_sin_time_expr(freq), 0.0, 20.0)
+                else:
+                    _alpha = math.pi * duty
+                    _slope = min(60.0, 20.0 / max(math.sin(_alpha), 0.3))
+                    if _t0 > 0.0:
+                        _ph0 = (freq * _t0) % 1.0
+                        _arg = f"6.28318530718*({freq}*time+{_ph0:.12g})-{_alpha:.12g}"
+                    else:
+                        _arg = f"6.28318530718*{freq}*time-{_alpha:.12g}"
+                    clk_hi = _tanh_step(f"cos({_arg})-({math.cos(_alpha):.12g})", 0.0, round(_slope, 4))
+            else:
+                clk_hi = f"{duty:.12g}"
+            v_rel = f"(({v_span})*({en_ok})*({clk_hi}))"
+            n_int = add_node("clk_int")
+            abs_out = f"(V({gnd})+{v_rel})" if gnd != "0" else v_rel
+            elements.append(
+                AnalogElement(
+                    instance_id=f"B_{cid}_CLK",
+                    model_id=model.id,
+                    element_type="B",
+                    positive_node=n_int,
+                    negative_node="0",
+                    nodes=[n_int, "0"],
+                    parameters={"source_kind": "V", "expression": abs_out},
+                )
+            )
+            elements.append(
+                AnalogElement(
+                    instance_id=f"R_{cid}_ROUT",
+                    model_id=model.id,
+                    element_type="R",
+                    positive_node=n_int,
+                    negative_node=n_out,
+                    nodes=[n_int, n_out],
+                    parameters={"resistance": 25.0},
+                )
+            )
+        return True
+
     if mid == "ic.ds3231":
         vcc = node("vcc")
         gnd = node("gnd")
@@ -266,9 +341,9 @@ def compile_behavioral_ic(
         if analysis_type == "transient":
             pwr_on = _tanh_step(v_span, 2.3, 10.0)
             if is_wired("sqw"):
-                drive_pin_voltage("sqw", "sqw", gnd, f"({v_span}*{pwr_on}*0.5*(1+tanh(20*sin(6.2831853*time))))", r_out=100.0)
+                drive_pin_voltage("sqw", "sqw", gnd, f"({v_span}*{pwr_on}*0.5*(1+tanh(20*{_sin_time_expr(1.0)})))", r_out=100.0)
             if is_wired("32k"):
-                drive_pin_voltage("32k", "32k", gnd, f"({v_span}*{pwr_on}*0.5*(1+tanh(20*sin(205887.416*time))))", r_out=100.0)
+                drive_pin_voltage("32k", "32k", gnd, f"({v_span}*{pwr_on}*0.5*(1+tanh(20*{_sin_time_expr(32768.0)})))", r_out=100.0)
         return True
 
     if mid == "display.max7219_matrix":
@@ -559,7 +634,7 @@ def compile_behavioral_ic(
             if not is_wired(p_trig) and not is_wired(p_th):
                 rst_ok = _tanh_step(vdiff(n_rst, gnd), 0.8, 20.0)
                 if analysis_type == "transient":
-                    sq = _tanh_step(f"sin(6.28318530718*{freq}*time)", 0.0, 20.0)
+                    sq = _tanh_step(_sin_time_expr(float(freq)), 0.0, 20.0)
                     v_out_expr = f"((V({vcc})-V({gnd}))*{rst_ok}*{sq})"
                 else:
                     v_out_expr = f"((V({vcc})-V({gnd}))*{rst_ok})"
@@ -591,7 +666,7 @@ def compile_behavioral_ic(
 
             q_hi = _tanh_step(v_q, 0.5, 40.0)
             bistable = f"(0.42*({v_q})*(1-({v_q}))*(2*({v_q})-1))"
-            kick = "(1e-3*tanh(1e6*time))" if analysis_type == "transient" else "0.0"
+            kick = f"(1e-3*tanh(1e6*{_t_abs}))" if analysis_type == "transient" else "0.0"
             i_latch = f"(0.12*({d_set}*(1-({v_q}))-{d_rst}*({v_q}))+{bistable}+{kick})"
             add_bi(f"{uname}_latch", gnd, nq, i_latch)
 
@@ -684,7 +759,7 @@ def compile_behavioral_ic(
 
         if analysis_type == "transient":
             step_hi = _tanh_step(f"V({n_step})-V({gnd_l})", 2.0, 20.0)
-            phase = f"(6.28318530718*25.0*time*{step_hi}*{dir_sign})"
+            phase = f"(6.28318530718*25.0*{_t_abs}*{step_hi}*{dir_sign})"
             a_hi = _tanh_step(f"cos({phase})", 0.0, 10.0)
             b_hi = _tanh_step(f"sin({phase})", 0.0, 10.0)
         else:
@@ -1463,7 +1538,7 @@ def compile_behavioral_ic(
         sqw_hz = max(float(values.get("frequency_hz", 1.0)), 0.1)
         n_sqw = node("sqw")
         if analysis_type == "transient":
-            sq_low = f"(1-{_tanh_step(f'sin(6.28318530718*{sqw_hz}*time)', 0.0, 20.0)})"
+            sq_low = f"(1-{_tanh_step(_sin_time_expr(float(sqw_hz)), 0.0, 20.0)})"
         else:
             sq_low = "0.5"
         i_sqw = f"((V({n_sqw})-V({gnd}))*(0.04*{osc_ok}*{sq_low}+1e-8))"
@@ -1605,7 +1680,7 @@ def compile_behavioral_ic(
         n_echo = add_node("echo_int")
         if analysis_type == "transient":
             t_echo = (2.0 * dist) / 34300.0
-            pulse_env = f"(0.5*(1+tanh(4000*(time-0.0005)))*0.5*(1-tanh(4000*(time-{0.0005 + t_echo:.6f}))))"
+            pulse_env = f"(0.5*(1+tanh(4000*({_t_abs}-0.0005)))*0.5*(1-tanh(4000*({_t_abs}-{0.0005 + t_echo:.6f}))))"
             expr = f"({v_sup}*{pwr_ok}*{pulse_env})"
         else:
             expr = f"({v_sup}*{pwr_ok}*{ratio:.6f})"

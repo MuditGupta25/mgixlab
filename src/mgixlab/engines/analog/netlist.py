@@ -141,10 +141,17 @@ def generate_spice_netlist(
                 v_avg = _numeric_value(v_low_f + duty * (v_high_f - v_low_f), "v_avg")
                 lines.append(f"{name} {a} {b} DC {v_avg}")
                 continue
-            if 0.0 < period < 0.004:
-                period = 0.004
-            phase_s = (float(params.get("phase_offset_s", 0.0)) % period) if period > 0 else 0.0
-            tr_f = max(period * 0.025, 2e-5)
+            _span_s = max(
+                float(ir.analysis_settings.get("stop_time", 0.02))
+                - float(ir.analysis_settings.get("start_time", 0.0)),
+                1e-9,
+            )
+            if 0.0 < period < 0.004 and _span_s / period > 25.0:
+                period = min(0.004, max(period, _span_s / 25.0))
+            _default_phase = float(ir.analysis_settings.get("window_start_time", 0.0) or 0.0)
+            _raw_phase = params.get("phase_offset_s")
+            phase_s = (float(_raw_phase if _raw_phase is not None else _default_phase) % period) if period > 0 else 0.0
+            tr_f = max(period * 0.025, min(2e-5, period * 0.05))
             t_high = duty * period
             per = _numeric_value(period, "period")
             tr = _numeric_value(tr_f, "rise_time")

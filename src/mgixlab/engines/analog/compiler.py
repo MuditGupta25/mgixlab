@@ -174,7 +174,7 @@ def compile_analog_ir(
                 firmware=firmware,
                 vcc=vcc,
                 port_ids=port_ids,
-                stop_time_ms=float(stop_time_ms) if float(stop_time_ms) >= 50.0 else max(float(stop_time_ms), 250.0),
+                stop_time_ms=float(stop_time_ms) if ("_sim_tick" in settings or float(stop_time_ms) >= 50.0) else max(float(stop_time_ms), 250.0),
                 adc_bits=adc_bits,
                 sense_voltages=sense_voltages.get(component.id, {}),
                 sense_waveforms=sense_waveforms.get(component.id, {}),
@@ -458,6 +458,7 @@ def compile_analog_ir(
                 elements=elements,
                 extra_nodes=extra_nodes,
                 analysis_type=analysis_type,
+                window_start_time=float(settings.get("window_start_time", 0.0) or 0.0),
             )
             continue
 
@@ -971,7 +972,10 @@ def compile_analog_ir(
             v_hi = float(values.get("voltage", values.get("amplitude", 5.0)))
             if n_out != "0":
                 n_int = f"n{next_node}"; next_node += 1; extra_nodes.append(AnalogNode(id=n_int, reference=False))
-                expr = f"({v_hi}*0.5*(1+tanh(20*sin(6.28318530718*{freq}*time))))" if analysis_type == "transient" else f"({v_hi}*0.5)"
+                _t0 = float(settings.get("window_start_time", 0.0) or 0.0)
+                _ph0 = (freq * _t0) % 1.0 if _t0 > 0.0 else 0.0
+                _clk_sin = f"sin(6.28318530718*({freq}*time+{_ph0:.12g}))" if _t0 > 0.0 else f"sin(6.28318530718*{freq}*time)"
+                expr = f"({v_hi}*0.5*(1+tanh(20*{_clk_sin})))" if analysis_type == "transient" else f"({v_hi}*0.5)"
                 elements.append(AnalogElement(instance_id=f"B_{component.id}_CLK", model_id=model.id, element_type="B", positive_node=n_int, negative_node="0", nodes=[n_int, "0"], parameters={"source_kind": "V", "expression": expr}))
                 elements.append(AnalogElement(instance_id=f"R_{component.id}_ROUT", model_id=model.id, element_type="R", positive_node=n_int, negative_node=n_out, nodes=[n_int, n_out], parameters={"resistance": 25.0}))
             continue
@@ -1075,7 +1079,12 @@ def compile_analog_ir(
                 elements.append(AnalogElement(instance_id=f"R_{component.id}_RX", model_id=model.id, element_type="R", positive_node=nrx, negative_node=ngnd, nodes=[nrx, ngnd], parameters={"resistance": 1e5}))
             if ntx != ngnd:
                 n_int = f"n{next_node}"; next_node += 1; extra_nodes.append(AnalogNode(id=n_int, reference=False))
-                tx_expr = f"({v_hi}*(1-0.5*(1+tanh(20*sin(6.28318530718*{baud/10.0}*time)))*0.5*(1+tanh(20*cos(6.28318530718*{baud}*time)))))" if analysis_type == "transient" else str(v_hi)
+                _t0 = float(settings.get("window_start_time", 0.0) or 0.0)
+                _ph_s = ((baud / 10.0) * _t0) % 1.0 if _t0 > 0.0 else 0.0
+                _ph_f = (baud * _t0) % 1.0 if _t0 > 0.0 else 0.0
+                _sin_s = f"sin(6.28318530718*({baud/10.0}*time+{_ph_s:.12g}))" if _t0 > 0.0 else f"sin(6.28318530718*{baud/10.0}*time)"
+                _cos_f = f"cos(6.28318530718*({baud}*time+{_ph_f:.12g}))" if _t0 > 0.0 else f"cos(6.28318530718*{baud}*time)"
+                tx_expr = f"({v_hi}*(1-0.5*(1+tanh(20*{_sin_s}))*0.5*(1+tanh(20*{_cos_f}))))" if analysis_type == "transient" else str(v_hi)
                 elements.append(AnalogElement(instance_id=f"B_{component.id}_TX", model_id=model.id, element_type="B", positive_node=n_int, negative_node=ngnd, nodes=[n_int, ngnd], parameters={"source_kind": "V", "expression": tx_expr}))
                 elements.append(AnalogElement(instance_id=f"R_{component.id}_TXR", model_id=model.id, element_type="R", positive_node=n_int, negative_node=ntx, nodes=[n_int, ntx], parameters={"resistance": 33.0}))
             continue
@@ -1354,8 +1363,9 @@ def compile_analog_ir(
         start_t = float(settings.get("start_time", 0.0))
         span_t = max(stop_t - start_t, 1e-6)
         if settings.get("_is_probe"):
-            settings["time_step"] = round(max(span_t / 20.0, 5e-4), 6)
-            settings["max_time_step"] = round(max(span_t / 16.0, 5e-4), 6)
+            _min_probe = min(5e-4, span_t / 8.0)
+            settings["time_step"] = max(1e-9, min(span_t, float(f"{max(span_t / 20.0, _min_probe):.6g}")))
+            settings["max_time_step"] = max(1e-9, min(span_t, float(f"{max(span_t / 16.0, _min_probe):.6g}")))
         else:
             min_switch_per = None
             for el in elements:
@@ -1368,13 +1378,13 @@ def compile_analog_ir(
                     diffs = [
                         pts[i][0] - pts[i - 1][0]
                         for i in range(1, len(pts))
-                        if (pts[i][0] - pts[i - 1][0]) > 2e-4 and abs(pts[i][1] - pts[i - 1][1]) > 0.1
+                        if (pts[i][0] - pts[i - 1][0]) > min(2e-4, span_t / 100.0) and abs(pts[i][1] - pts[i - 1][1]) > 0.1
                     ]
                     if diffs:
                         cand = min(diffs) * 2.0
                         min_switch_per = cand if min_switch_per is None else min(min_switch_per, cand)
-                elif el.model_id == "digital.clock":
-                    comp_p = parameter_values.get(el.instance_id.replace("B_", "").replace("_CLK", ""), {})
+                elif el.model_id in {"digital.clock", "source.clock"}:
+                    comp_p = parameter_values.get(el.instance_id.removeprefix("B_").removesuffix("_CLK"), {})
                     freq = float(comp_p.get("frequency_hz", comp_p.get("frequency", 1000.0)))
                     if freq > 0:
                         per = 1.0 / freq
@@ -1415,22 +1425,27 @@ def compile_analog_ir(
             tstep_candidates = [span_t / 20.0]
             if min_switch_per is not None:
                 tstep_candidates.append(min_switch_per / 8.0)
-            target_tstep = max(6e-4, span_t / 200.0, min(tstep_candidates))
+            target_tstep = max(min(6e-4, span_t / 8.0), span_t / 200.0, min(tstep_candidates))
             cur_step = float(settings.get("time_step", span_t / 20.0))
-            final_tstep = round(min(cur_step, target_tstep), 8)
+            final_tstep = max(1e-9, min(span_t, float(f"{min(cur_step, target_tstep):.8g}")))
             settings["time_step"] = final_tstep
 
             tmax_candidates = [span_t / 20.0, final_tstep]
             if min_switch_per is not None:
                 tmax_candidates.append(min_switch_per / 12.0)
             if min_tau_reactive is not None:
-                tmax_candidates.append(max(5e-4, min_tau_reactive / 6.0))
-            tmax_floor = 1.5e-4 if (min_switch_per is not None and min_switch_per < 4e-3) else 5e-4
+                tmax_candidates.append(max(min(5e-4, span_t / 24.0), min_tau_reactive / 6.0))
+            _base_tmax_floor = 1.5e-4 if (min_switch_per is not None and min_switch_per < 4e-3) else 5e-4
+            tmax_floor = min(_base_tmax_floor, span_t / 24.0)
             target_tmax = max(tmax_floor, span_t / 240.0, min(tmax_candidates))
             cur_max = float(settings.get("max_time_step", final_tstep))
-            settings["max_time_step"] = round(min(cur_max, target_tmax), 8)
+            settings["max_time_step"] = max(1e-9, min(span_t, float(f"{min(cur_max, target_tmax):.8g}")))
 
 
+        _clamped_ts = max(1e-9, min(span_t, float(settings.get("time_step", span_t / 20.0))))
+        _clamped_tm = max(1e-9, min(span_t, float(settings.get("max_time_step", _clamped_ts))))
+        settings["time_step"] = min(span_t, float(f"{_clamped_ts:.8g}"))
+        settings["max_time_step"] = min(span_t, float(f"{_clamped_tm:.8g}"))
     if isinstance(settings.get("initial_node_voltages"), dict) and settings["initial_node_voltages"]:
         settings["_initial_node_voltages"] = dict(settings["initial_node_voltages"])
     if isinstance(settings.get("initial_branch_currents"), dict) and settings["initial_branch_currents"]:

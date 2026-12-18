@@ -125,7 +125,7 @@ def pause_simulation(body: SimControlRequest) -> dict[str, Any]:
     sess.paused = True
     sess.invalidate_lookahead()
     with sess.exec_lock:
-        t_cur = round(sess.sim_time_s, 4)
+        t_cur = round(sess.sim_time_s, 9)
     return {
         "ok": True,
         "session_id": sess.session_id,
@@ -313,7 +313,7 @@ def _sync_exact_stepper_telemetry(
             sess.stepper_steps[sid] = cur_steps
             cur_ang = round((cur_steps * step_deg) % 360.0, 1)
             sess.stepper_angles[sid] = cur_ang
-            rpm = round((edges / max(dt, 1e-3)) * (step_deg / 360.0) * 60.0, 1)
+            rpm = round((edges / max(dt, 1e-6)) * (step_deg / 360.0) * 60.0, 1)
             st["steps"] = cur_steps
             st["angle"] = cur_ang
             st["rpm"] = rpm
@@ -393,11 +393,11 @@ def _execute_step_unlocked(
     from mgixlab.api import app as api_app
 
     n_comps = len(exp_src.get("components") or [])
-    base_dt = round(dt / (16.0 if n_comps >= 25 else 24.0), 6)
+    base_dt = max(1e-9, float(f"{dt / (16.0 if n_comps >= 25 else 24.0):.6g}"))
 
     exp_copy = dict(exp_src)
-    exp_copy["id"] = f"{exp_src.get('id', 'exp')}_t{int(round(sess.sim_time_s * 1000))}"
-    exp_copy["_sim_tick_nonce"] = f"{sess.session_id}:{sess.sim_time_s}"
+    exp_copy["id"] = f"{exp_src.get('id', 'exp')}_t{int(round(sess.sim_time_s * 1_000_000))}"
+    exp_copy["_sim_tick_nonce"] = f"{sess.session_id}:{sess.sim_time_s:.9f}"
     if sess.node_voltages:
         exp_copy["initial_node_voltages"] = dict(sess.node_voltages)
 
@@ -405,8 +405,8 @@ def _execute_step_unlocked(
         "stop_time": dt,
         "time_step": base_dt,
         "max_time_step": base_dt,
-        "window_start_time": round(sess.sim_time_s, 6),
-        "_sim_tick": round(sess.sim_time_s, 4),
+        "window_start_time": round(sess.sim_time_s, 9),
+        "_sim_tick": round(sess.sim_time_s, 9),
     }
     if sess.node_voltages:
         step_settings["initial_node_voltages"] = dict(sess.node_voltages)
@@ -502,7 +502,7 @@ def _execute_step_unlocked(
             for idx_s in idxs:
                 yv = round(float(ys[idx_s]), 4)
                 t_rel = float(xs[idx_s]) if idx_s < len(xs) else (dt * idx_s / max(n_pts - 1, 1))
-                tv = round(t_base + t_rel, 5)
+                tv = round(t_base + t_rel, 9)
                 buf.append(yv)
                 tbuf.append(tv)
                 step_y.append(yv)
@@ -513,17 +513,31 @@ def _execute_step_unlocked(
                 del buf[:-240]
                 del tbuf[:-240]
 
-    sess.sim_time_s = round(sess.sim_time_s + dt, 4)
+    def _norm_status(val):
+        raw = getattr(val, "value", val)
+        return str(raw).strip().upper() if raw not in (None, "") else ""
+
+    top_status = raw_resp.get("status", "VALID")
+    top_norm = _norm_status(top_status) or "VALID"
+    res_raw = result.get("status")
+    res_norm = _norm_status(res_raw) or top_norm
+    if top_norm != "VALID" and res_norm == "VALID":
+        res_norm = top_norm
+    res_status = res_norm if res_raw in (None, "") or top_norm != "VALID" else res_raw
+    res_diags = result.get("diagnostics") or raw_resp.get("diagnostics") or []
+    _bad_statuses = {"INVALID_CIRCUIT", "UNSUPPORTED", "ERROR", "FAILED", "COMPILE_ERROR"}
+    if top_norm not in _bad_statuses and res_norm not in _bad_statuses:
+        sess.sim_time_s = round(sess.sim_time_s + dt, 9)
 
     payload_out = {
-        "status": raw_resp.get("status", "VALID"),
+        "status": top_status,
         "session_id": sess.session_id,
         "sim_time": sess.sim_time_s,
         "result": {
-            "status": result.get("status", "VALID"),
+            "status": res_status,
             "delta_series": True,
             "measurements": result.get("measurements") or [],
-            "diagnostics": result.get("diagnostics") or [],
+            "diagnostics": res_diags,
             "series": [
                 {
                     "name": k,
@@ -569,7 +583,10 @@ def _bump_session_epoch(sess: StatefulSimSession, new_epoch: int | None = None) 
 @router.post("/step")
 def step_simulation(body: SimStepRequest) -> Response:
     sess = _get_or_create_session(body.session_id)
-    dt = max(0.02, min(0.25, float(body.dt or 0.12)))
+    raw_dt = float(body.dt) if body.dt is not None else 0.1
+    if not math.isfinite(raw_dt) or raw_dt <= 0.0:
+        raw_dt = 0.1
+    dt = max(1e-6, min(1.0, raw_dt))
     req_epoch = int(body.epoch) if body.epoch is not None else None
     req_seq = int(body.seq) if body.seq is not None else None
 

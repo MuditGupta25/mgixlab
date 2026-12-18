@@ -1084,7 +1084,7 @@ class VirtualMicrocontroller:
         self.valid_ports = set(port_ids)
         if "gp0" in self.valid_ports:
             self.valid_ports.add("gp25")
-        self.stop_time_ms = max(float(stop_time_ms), 1.0)
+        self.stop_time_ms = max(float(stop_time_ms), 1e-4)
         self._wall_start = time.monotonic()
         self.max_loops = max_loops
         self.adc_bits = adc_bits
@@ -1898,7 +1898,7 @@ def run_mcu_firmware(
         key_raw = f"{code}|{','.join(sorted(port_ids))}"
         mcu_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()[:20]
         sim_nonce = _ACTIVE_SIM_NONCE.get()
-        sense_sig = (round(float(stop_time_ms), 3), bool(sense_voltages), bool(sense_waveforms))
+        sense_sig = (round(float(stop_time_ms), 6), bool(sense_voltages), bool(sense_waveforms))
         state_entry = store.get(mcu_key)
         if state_entry is not None and sim_nonce:
             if state_entry.get("_nonce") == sim_nonce:
@@ -1946,7 +1946,7 @@ def run_mcu_firmware(
             mcu.sense_waveforms = dict(sense_waveforms or {})
             mcu.peripherals = list(peripherals or [])
             mcu._wall_start = time.monotonic()
-            mcu.stop_time_ms = slice_start + max(float(stop_time_ms), 1.0)
+            mcu.stop_time_ms = slice_start + max(float(stop_time_ms), 1e-4)
             # Re-anchor pin_events to the current slice start while holding each pin's last output state
             for pin, evs in list(mcu.pin_events.items()):
                 if evs:
@@ -2000,7 +2000,7 @@ def run_mcu_firmware(
         }
         orig_stop = mcu.stop_time_ms
         try:
-            mcu.stop_time_ms = max(float(stop_time_ms), 1.0)
+            mcu.stop_time_ms = max(float(stop_time_ms), 1e-4)
             for p, evs in mcu.pin_events.items():
                 mcu.pin_events[p] = [
                     (max(0.0, t - slice_offset_ms), mode, v, freq)
@@ -2020,7 +2020,7 @@ def run_mcu_firmware(
                 for fr in _flist:
                     if isinstance(fr, dict) and "time_ms" in fr and id(fr) not in _shifted_fr_ids:
                         _shifted_fr_ids.add(id(fr))
-                        fr["time_ms"] = round(max(0.0, float(fr.get("time_ms", 0.0)) - slice_offset_ms), 3)
+                        fr["time_ms"] = round(max(0.0, float(fr.get("time_ms", 0.0)) - slice_offset_ms), 6)
             res_fin = mcu.finalize()
             if state_entry is not None and sim_nonce:
                 state_entry.setdefault("_cached_reports", {})[sense_sig] = copy.deepcopy(res_fin)
