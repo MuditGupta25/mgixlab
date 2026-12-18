@@ -39,9 +39,9 @@ function computeScopeMetrics(values, times) {
     }
     if (risingTimes.length >= 2) {
       const span = risingTimes[risingTimes.length - 1] - risingTimes[0];
-      if (span > 1e-6) {
+      if (span > 1e-9) {
         const hz = (risingTimes.length - 1) / span;
-        freqLabel = hz >= 1000 ? `${(hz / 1000).toFixed(2)} kHz` : `${hz.toFixed(1)} Hz`;
+        freqLabel = hz >= 1e6 ? `${(hz / 1e6).toFixed(2)} MHz` : hz >= 1000 ? `${(hz / 1000).toFixed(2)} kHz` : `${hz.toFixed(1)} Hz`;
       }
     }
   }
@@ -62,7 +62,7 @@ function sliceWindow(values, times, timeDivMs) {
     const tail = values.slice(-160);
     return { ys: tail, xs: [] };
   }
-  const windowSec = Math.max(0.001, (timeDivMs * 10) / 1000);
+  const windowSec = Math.max(1e-6, (timeDivMs * 10) / 1000);
   const tEnd = times[times.length - 1];
   const tStart = Math.max(times[0], tEnd - windowSec);
   let startIdx = 0;
@@ -331,8 +331,8 @@ const OscilloscopeDrawer = React.memo(function OscilloscopeDrawer({
                 value={timeDivMs}
                 onChange={(e) => onChangeTimeDiv?.(Number(e.target.value))}
               >
-                {[1, 2, 5, 10, 25, 50, 100].map((v) => (
-                  <option key={v} value={v}>{v} ms</option>
+                {[0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 25, 50, 100].map((v) => (
+                  <option key={v} value={v}>{v < 1 ? `${Math.round(v * 1000)} µs` : `${v} ms`}</option>
                 ))}
               </select>
             </label>
